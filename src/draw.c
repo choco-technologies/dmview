@@ -77,11 +77,11 @@ void draw_span(const libdmview_surface_t* s, int32_t y, int32_t x0, int32_t x1, 
         uint32_t sr = (color >> 16) & 0xFFu, sg = (color >> 8) & 0xFFu, sb = color & 0xFFu;
         for (uint32_t k = 0; k < 32U; k++)
         {
-            red[k] = (uint16_t)((mix(sr, k << 3, a) & 0xF8u) << 8);
-            blue[k] = (uint16_t)(mix(sb, k << 3, a) >> 3);
+            red[k] = (uint16_t)(pack5(mix(sr, expand5(k), a)) << 11);
+            blue[k] = (uint16_t)pack5(mix(sb, expand5(k), a));
         }
         for (uint32_t k = 0; k < 64U; k++)
-            green[k] = (uint16_t)((mix(sg, k << 2, a) & 0xFCu) << 3);
+            green[k] = (uint16_t)(pack6(mix(sg, expand6(k), a)) << 5);
         for (; n > 0; n--, p++)
         {
             uint32_t d = *p;

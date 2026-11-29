@@ -276,7 +276,8 @@ static void enter_box(struct libdmview* v, const uint8_t* insn)
     b->parent_oy = parent->oy;
     b->parent_clip = parent->view_clip;
     b->flags = (uint8_t)((b->flags | BOXF_VISIBLE) & ~BOXF_DIRTY);
-    clear_deps(v, (uint32_t)index);
+    if (!v->band_cull)
+        clear_deps(v, (uint32_t)index);     /* (a later band keeps what the first one found: it skips boxes) */
 
     frame_t* f = &v->frames[++v->depth];
     f->ox = x;
@@ -290,6 +291,24 @@ static void enter_box(struct libdmview* v, const uint8_t* insn)
 }
 
 /* ---- The interpreter ---- */
+
+/* A band after the first: whether the box of `insn` - where the first band found it - misses the clip, and so is
+ * skipped with all that is in it (`next` past its END); the box that hides what is beneath is never skipped */
+static bool box_outside(struct libdmview* v, const uint8_t* insn, const frame_t* f, uint32_t* next)
+{
+    uint16_t index = rd16(insn + OPOFF(BOX, 0));
+    if (index >= v->box_count || (int32_t)index == v->occluder)
+        return false;
+    const rbox_t* b = &v->boxes[index];
+    rect_t in = rect_and(b->bounds, &f->clip);
+    if (!rect_empty(&in))
+        return false;
+    const uint8_t* end = v->code + (uint32_t)b->end * DMV_CODE_WORD;
+    if (end[0] != DMV_OP_END)
+        return false;
+    *next = (uint32_t)b->end * DMV_CODE_WORD + end[1];
+    return true;
+}
 
 static void run(struct libdmview* v, uint32_t pc, bool box_region)
 {
@@ -312,6 +331,8 @@ static void run(struct libdmview* v, uint32_t pc, bool box_region)
 
             /* ---- Structure and flow ---- */
             case DMV_OP_BOX:
+                if (v->band_cull && v->drawing && box_outside(v, insn, f, &next))
+                    break;                      /* A later band: the box (all of it is clipped to it) is not in it */
                 if (v->drawing)
                 {
                     /* What was drawn before the box that hides it was drawn
@@ -642,6 +663,16 @@ static void run(struct libdmview* v, uint32_t pc, bool box_region)
     DMOD_LOG_ERROR("libdmview: stopped a view running more than %u instructions\n", (unsigned)MAX_STEPS);
 }
 
+void exec_preload(struct libdmview* v)
+{
+    for (uint32_t i = 0; i < v->slot_count; i++)
+    {
+        const uint8_t* insn = v->code + v->slots[i].pc;
+        const char* source = (insn[0] == DMV_OP_IMAGE) ? vstr(v, insn, 4, OPOFF(IMAGE, 4)) : vstr(v, insn, 4, OPOFF(ICON, 4));
+        images_preload(v, &v->slots[i], source);
+    }
+}
+
 void exec_handler(struct libdmview* v, int32_t box, uint16_t label)
 {
     v->drawing = false;
@@ -692,7 +723,7 @@ static bool hides_beneath(const rbox_t* b)
  * the view without drawing finds out first. -1 when no box hides a part
  * that leaves one rectangle.
  */
-static int32_t find_occluder(struct libdmview* v, const rect_t* area, rect_t* visible)
+static int32_t find_occluder(struct libdmview* v, const rect_t* area, rect_t* visible, bool rerun)
 {
     bool any = false;
     for (uint32_t i = 0; i < v->box_count && !any; i++)
@@ -700,16 +731,19 @@ static int32_t find_occluder(struct libdmview* v, const rect_t* area, rect_t* vi
     if (!any)
         return -1;
 
-    frame_t* f = &v->frames[0];
-    v->depth = 0;
-    f->ox = 0;
-    f->oy = 0;
-    f->clip = (rect_t){ 0, 0, 0, 0 };   /* Nothing is drawn */
-    f->view_clip = (rect_t){ 0, 0, v->surface_w, v->surface_h };
-    f->box = ROOT;
-    f->alpha = 255u;
     v->occluder = -1;
-    run(v, v->entry * DMV_CODE_WORD, false);
+    if (rerun)
+    {
+        frame_t* f = &v->frames[0];
+        v->depth = 0;
+        f->ox = 0;
+        f->oy = 0;
+        f->clip = (rect_t){ 0, 0, 0, 0 };   /* Nothing is drawn */
+        f->view_clip = (rect_t){ 0, 0, v->surface_w, v->surface_h };
+        f->box = ROOT;
+        f->alpha = 255u;
+        run(v, v->entry * DMV_CODE_WORD, false);
+    }
 
     int32_t best = -1;
     int64_t best_area = (int64_t)(area->x1 - area->x0) * (area->y1 - area->y0);
@@ -730,7 +764,7 @@ static int32_t find_occluder(struct libdmview* v, const rect_t* area, rect_t* vi
     return best;
 }
 
-static void redraw(struct libdmview* v, int32_t target, const rect_t* area)
+static void redraw_one(struct libdmview* v, int32_t target, const rect_t* area)
 {
     rect_t screen = { 0, 0, v->surface_w, v->surface_h };
     frame_t* f = &v->frames[0];
@@ -740,13 +774,19 @@ static void redraw(struct libdmview* v, int32_t target, const rect_t* area)
     {
         /* Everything is executed again (only `area` is drawn into) */
         rect_t clip = rect_and(screen, area), shown;
-        for (uint32_t i = 0; i < v->box_count; i++)
-            v->boxes[i].flags &= (uint8_t)~(BOXF_VISIBLE | BOXF_DIRTY);
-        int32_t occluder = find_occluder(v, &clip, &shown);
-        for (uint32_t i = 0; i < v->box_count; i++)
-            v->boxes[i].flags &= (uint8_t)~(BOXF_VISIBLE | BOXF_DIRTY);
-        memset(v->deps, 0, (v->box_count + 1U) * v->dep_words * sizeof(uint32_t));
-        memset(v->dep_counts, 0, v->dep_words * 32U * sizeof(uint16_t));
+        int32_t occluder;
+        if (v->band_cull)
+            occluder = find_occluder(v, &clip, &shown, false);     /* (the boxes where the first band found them) */
+        else
+        {
+            for (uint32_t i = 0; i < v->box_count; i++)
+                v->boxes[i].flags &= (uint8_t)~(BOXF_VISIBLE | BOXF_DIRTY);
+            occluder = find_occluder(v, &clip, &shown, true);
+            for (uint32_t i = 0; i < v->box_count; i++)
+                v->boxes[i].flags &= (uint8_t)~(BOXF_VISIBLE | BOXF_DIRTY);
+            memset(v->deps, 0, (v->box_count + 1U) * v->dep_words * sizeof(uint32_t));
+            memset(v->dep_counts, 0, v->dep_words * 32U * sizeof(uint16_t));
+        }
         v->depth = 0;
         f->ox = 0;
         f->oy = 0;
@@ -762,7 +802,7 @@ static void redraw(struct libdmview* v, int32_t target, const rect_t* area)
     }
 
     rbox_t* b = &v->boxes[target];
-    for (uint32_t i = 0; i < v->box_count; i++)
+    for (uint32_t i = 0; i < v->box_count && !v->band_cull; i++)
     {
         if (v->boxes[i].begin >= b->begin && v->boxes[i].begin <= b->end)
             v->boxes[i].flags &= (uint8_t)~BOXF_VISIBLE;
@@ -796,6 +836,36 @@ static bool stays_unseen(struct libdmview* v, const rbox_t* b)
     const uint8_t* insn = v->code + b->begin * DMV_CODE_WORD;
     const uint8_t* next = insn + insn[1];
     return next[0] == DMV_OP_OPACITY && v16(v, next, 0, OPOFF(OPACITY, 0)) <= 0;
+}
+
+/* `area` drawn: at once, or - banded - a few rows at a time into the band buffer, each handed on */
+static void redraw(struct libdmview* v, int32_t target, const rect_t* area)
+{
+    if (v->band_fn == NULL)
+    {
+        redraw_one(v, target, area);
+        return;
+    }
+    const libdmview_surface_t* whole = v->surface;
+    const uint32_t bpp = (whole->format == DMDRVI_GFX_PIXEL_FORMAT_RGB565) ? 2U : 4U;
+    const uint32_t stride = (uint32_t)whole->width * bpp;
+    for (int32_t y = area->y0; y < area->y1; y += (int32_t)v->band_rows)
+    {
+        v->band_cull = y != area->y0;
+        rect_t part = *area;
+        part.y0 = y;
+        part.y1 = (y + (int32_t)v->band_rows < area->y1) ? y + (int32_t)v->band_rows : area->y1;
+        libdmview_surface_t band = *whole;
+        band.stride = stride;
+        band.pixels = (uint8_t*)v->band_buf - (uintptr_t)((size_t)(uint32_t)y * stride);   /* rows are addressed as the view's */
+        v->surface = &band;
+        redraw_one(v, target, &part);
+        libdmview_rect_t out = { (int16_t)part.x0, (int16_t)part.y0, (uint16_t)(part.x1 - part.x0),
+                                 (uint16_t)(part.y1 - part.y0) };
+        v->band_fn(v->band_user, &band, &out);
+    }
+    v->band_cull = false;
+    v->surface = whole;
 }
 
 void exec_draw(struct libdmview* v, rect_t* changed)

@@ -27,6 +27,7 @@
 
 #define CHUNK   64          /* Pixels converted at a time */
 #define HEADER  ((uint32_t)sizeof(dmvi_header_t))
+#define IMAGE_ALIGN 64U                         /* Of the pixels in memory: the longest line of a data cache */
 #define LOADER_STACK        4096u
 #define LOADER_WAIT_MS      1000
 #define LOADER_WAKE_MAX     1024u
@@ -45,8 +46,8 @@ static volatile uint32_t g_loaded;      /* Grows when an image is read (or faile
 
 static void free_image(image_t* im)
 {
-    if (im->data != NULL)
-        Dmod_Free(im->data);
+    if (im->raw != NULL)
+        Dmod_Free(im->raw);
     if (im->path != NULL)
         Dmod_Free(im->path);
     if (im->palette != NULL)
@@ -220,8 +221,11 @@ static uint32_t read_image(image_t* im, const uint8_t* h, uint32_t size, void* f
 {
     const char* compression = (const char*)h + 40;
     uint32_t unpacked = rd32(h + 52), packed = size - HEADER;
-    if ((im->data = Dmod_Malloc(HEADER + unpacked + 1U)) == NULL)
+    /* The pixels aligned to IMAGE_ALIGN in memory: a copier (DMA) may take whole lines of them */
+    uint32_t pad = (IMAGE_ALIGN - (rd32(h + 24) % IMAGE_ALIGN)) % IMAGE_ALIGN;
+    if ((im->raw = Dmod_Malloc(HEADER + unpacked + 1U + IMAGE_ALIGN + pad)) == NULL)
         return 0;
+    im->data = im->raw + ((IMAGE_ALIGN - ((uintptr_t)im->raw % IMAGE_ALIGN)) % IMAGE_ALIGN) + pad;
     memcpy(im->data, h, HEADER);
     if (compression[0] == '\0')
         return (unpacked == packed && Dmod_FileRead(im->data + HEADER, 1, packed, file) == packed) ? HEADER + unpacked : 0;
@@ -261,6 +265,13 @@ static image_t* load(const char* path)
             DMOD_LOG_WARN("libdmview: %s is not a usable image\n", path);
             free_image(im);
             im = NULL;
+        }
+        else
+        {
+            /* What the CPU wrote out of the data cache into the memory: a copier (libdmview_set_copier()) may read it by
+               DMA. (Dmod_SyncCode() is the cache call of dmod - it writes the data cache back; that the code cache is
+               dropped for the range too costs nothing here.) */
+            Dmod_SyncCode(im->data, image_size);
         }
     }
     else if (size < HEADER)
@@ -358,10 +369,12 @@ static void loader_thread(void* arg)
             im->stride = read->stride;
             im->alpha_stride = read->alpha_stride;
             im->data = read->data;
+            im->raw = read->raw;
             im->pixels = read->pixels;
             im->alpha = read->alpha;
             im->palette = read->palette;
             read->data = NULL;
+            read->raw = NULL;
             read->palette = NULL;
         }
         im->reading = false;
@@ -534,6 +547,26 @@ const image_t* images_get(struct libdmview* v, uint32_t pc, const char* source)
         Dmod_Free(path);
     }
     return drawable(sl);
+}
+
+/*
+ * An image the view has not drawn yet - of a page not shown - is handed to the loader thread once the view's first frame is
+ * drawn: when the page is shown later it is in memory (an SD card's file read in the draw cost the frame tens of ms each).
+ * Nothing is redrawn when it is read; if it is drawn before, the slot waits for it as any other (drawable()).
+ */
+void images_preload(struct libdmview* v, image_slot_t* sl, const char* source)
+{
+    if (sl->source != NULL || source == NULL || source[0] == '\0')
+        return;
+    if ((sl->source = Dmod_StrDup(source)) == NULL)
+        return;
+    char* path = resolve(v, source);
+    if (path != NULL)
+    {
+        sl->image = acquire_later(path);
+        Dmod_Free(path);
+    }
+    sl->waiting = false;
 }
 
 void images_poll(struct libdmview* v)
@@ -724,6 +757,15 @@ static void put_colors(const libdmview_surface_t* s, uint8_t* row, int32_t x, in
     }
 }
 
+static libdmview_copy_fn s_copy;
+static void* s_copy_user;
+
+dmod_libdmview_api_declaration(1.0, void, _set_copier, ( libdmview_copy_fn fn, void* user ))
+{
+    s_copy = fn;
+    s_copy_user = user;
+}
+
 void draw_image(const libdmview_surface_t* s, const rect_t* clip, int32_t x, int32_t y, int32_t w, int32_t h,
                 const image_t* im, uint32_t alpha, uint8_t align)
 {
@@ -739,6 +781,14 @@ void draw_image(const libdmview_surface_t* s, const rect_t* clip, int32_t x, int
                 ((im->format == DMVI_FORMAT_RGB565 && s->format == DMDRVI_GFX_PIXEL_FORMAT_RGB565) ||
                  (im->format == DMVI_FORMAT_ARGB8888 && s->format == DMDRVI_GFX_PIXEL_FORMAT_ARGB8888));
     int32_t n = part.x1 - part.x0, sx = part.x0 - ix;
+    if (copy && s_copy != NULL && im->stride == (uint32_t)n * bpp && s->stride == (uint32_t)n * bpp && part.y1 - part.y0 > 1)
+    {
+        /* Whole lines on both sides: one block, which the copier may move by DMA */
+        uint8_t* to = (uint8_t*)s->pixels + (uint32_t)part.y0 * s->stride + (uint32_t)part.x0 * bpp;
+        const uint8_t* from = im->pixels + (uint32_t)(part.y0 - iy) * im->stride + (uint32_t)sx * bpp;
+        if (s_copy(s_copy_user, to, from, (size_t)(part.y1 - part.y0) * s->stride, im->pixels + (size_t)im->stride * im->height))
+            return;
+    }
     for (int32_t py = part.y0; py < part.y1; py++)
     {
         uint8_t* row = (uint8_t*)s->pixels + (uint32_t)py * s->stride;

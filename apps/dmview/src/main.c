@@ -1,6 +1,9 @@
 #include "dmod.h"
 #include "dmosi.h"
 #include "libdmview.h"
+#if DMVIEW_DMA
+#include "dmdma_lease.h"
+#endif
 #include "libinput.h"
 #include "libsystemd.h"
 #include "dmvfs.h"
@@ -46,6 +49,7 @@
 
 #define CLAIM_POLL_MS   100u     /* Longest wait - claims and stop requests are seen this fast */
 #define MAX_BATCH       64u      /* Events taken between two drawings */
+#define BAND_ROWS       20u      /* Rows of a turned view drawn at once (in internal RAM) */
 #define ROTATE_TILE     16u      /* Lines of a view turned at once - they stay in the cache */
 #define KEY_ESC         0x29u    /* USB HID usage */
 #define KEY_MIC         0x101u   /* dmdrvi: the key with a microphone (no USB code); with sym it is a zero, the layout says so */
@@ -62,6 +66,8 @@ typedef struct
     uint16_t            rotation;   /* Clockwise degrees the view is turned by on the screen */
     void*               turned;     /* Buffer of a turned view */
     libdmview_rect_t    last;       /* Turned and double buffered: what the previous frame changed */
+    void*               band;       /* Internal RAM a band of a turned view is drawn in */
+    bool                banded;     /* Turned views are drawn in bands, straight onto the screen */
     bool                swap;       /* ... presented by swapping the buffers, without a copy */
     libinput_reader_t   reader;     /* NULL: no input (libinput is not there) */
     char                group[DMDRVI_DEVFS_GROUP_NAME_MAX];  /* The friends_group of the display: the events of its inputs say the same */
@@ -211,12 +217,22 @@ static void set_rotation(service_t* s, uint16_t rotation)
     s->surface = turned;
     s->last = (libdmview_rect_t){ 0, 0, turned.width, turned.height };    /* The other buffer holds nothing of it */
     s->swap = s->info.buffer_count > 1;
+    s->banded = false;
+    if (s->band != NULL)
+        Dmod_Free(s->band);
+    s->band = NULL;
+    if (s->swap)
+    {
+        /* A band in the internal RAM (the DMA reaches it): what is drawn there is turned onto the screen at once */
+        s->band = Dmod_MallocTagged("dma,fast,main", (size_t)BAND_ROWS * turned.stride);
+        s->banded = s->band != NULL;
+    }
     s->rotation = rotation;
     DMOD_LOG_INFO("dmview: views on %s are turned by %u degrees\n", s->name, (unsigned)rotation);
 }
 
 /* Copy `r` of the turned buffer onto the screen; returns the screen's area */
-static dmdrvi_gfx_rect_t copy_turned(service_t* s, const libdmview_rect_t* r)
+static dmdrvi_gfx_rect_t copy_rect(service_t* s, const libdmview_surface_t* from_surface, const libdmview_rect_t* r)
 {
     const uint32_t bpp = bytes_per_pixel(s->screen.format);
     const int32_t sw = s->screen.width, sh = s->screen.height, stride = (int32_t)s->screen.stride;
@@ -247,7 +263,7 @@ static dmdrvi_gfx_rect_t copy_turned(service_t* s, const libdmview_rect_t* r)
     }
 
     /* A few lines at a time, column by column: the screen is written in runs */
-    const uint8_t* src = s->surface.pixels;
+    const uint8_t* src = from_surface->pixels;
     for (int32_t y0 = r->y; y0 < r->y + r->h; y0 += (int32_t)ROTATE_TILE)
     {
         int32_t y1 = y0 + (int32_t)ROTATE_TILE;
@@ -255,21 +271,43 @@ static dmdrvi_gfx_rect_t copy_turned(service_t* s, const libdmview_rect_t* r)
             y1 = r->y + r->h;
         for (int32_t x = r->x; x < r->x + r->w; x++)
         {
-            const uint8_t* from = src + (size_t)y0 * s->surface.stride + (size_t)x * bpp;
+            const uint8_t* from = src + (size_t)y0 * from_surface->stride + (size_t)x * bpp;
             uint8_t* to = origin + x * step_x + y0 * step_y;
             if (bpp == 2U)
             {
-                for (int32_t y = y0; y < y1; y++, from += s->surface.stride, to += step_y)
+                const int32_t ss = (int32_t)from_surface->stride;
+                int32_t y = y0;
+                /* Two pixels of a column are one word on the screen (neighbours there), once the address is aligned */
+                const uint8_t* lowest = (step_y > 0) ? to : to - 2;
+                if (((uintptr_t)lowest & 3U) != 0U && y < y1)
+                {
+                    *(uint16_t*)to = *(const uint16_t*)from;
+                    y++, from += ss, to += step_y;
+                }
+                for (; y + 1 < y1; y += 2, from += 2 * ss, to += 2 * step_y)
+                {
+                    uint32_t a = *(const uint16_t*)from, b = *(const uint16_t*)(from + ss);
+                    if (step_y > 0)
+                        *(uint32_t*)to = a | (b << 16);
+                    else
+                        *(uint32_t*)(to - 2) = b | (a << 16);
+                }
+                if (y < y1)
                     *(uint16_t*)to = *(const uint16_t*)from;
             }
             else
             {
-                for (int32_t y = y0; y < y1; y++, from += s->surface.stride, to += step_y)
+                for (int32_t y = y0; y < y1; y++, from += from_surface->stride, to += step_y)
                     *(uint32_t*)to = *(const uint32_t*)from;
             }
         }
     }
     return area;
+}
+
+static dmdrvi_gfx_rect_t copy_turned(service_t* s, const libdmview_rect_t* r)
+{
+    return copy_rect(s, &s->surface, r);
 }
 
 static libdmview_rect_t rect_union(const libdmview_rect_t* a, const libdmview_rect_t* b)
@@ -305,6 +343,29 @@ static void swap_turned(service_t* s, const libdmview_rect_t* changed)
     }
     s->swap = false;
     present(s, &area);
+}
+
+/* A band of a banded render, turned onto the screen's drawing buffer */
+static void turn_band(void* user, const libdmview_surface_t* band, const libdmview_rect_t* area)
+{
+    (void)copy_rect((service_t*)user, band, area);
+}
+
+/* Banded: the drawing buffer holds the frame already - swap. False when the driver cannot (banding stops) */
+static bool swap_banded(service_t* s, const libdmview_rect_t* changed)
+{
+    void* pixels = NULL;
+    if (Dmod_Ioctl(s->gfx, DMDRVI_IOCTL_GFX_SWAP_BUFFERS, NULL) == 0 &&
+        Dmod_Ioctl(s->gfx, DMDRVI_IOCTL_GFX_GET_FRAMEBUFFER, &pixels) == 0 && pixels != NULL)
+    {
+        s->screen.pixels = pixels;
+        s->last = *changed;
+        return true;
+    }
+    s->banded = false;
+    s->swap = false;
+    libdmview_invalidate(s->view);
+    return false;
 }
 
 /* A touch on the screen, in the turned view's coordinates */
@@ -592,8 +653,51 @@ static void handle_event(service_t* s, const libinput_event_t* event, uint32_t n
 
 /* ---- Main loop ---- */
 
+#if DMVIEW_DMA
+/*
+ * Long runs of image lines (a wallpaper into a band) by the DMA, memory -> memory: the CPU reads the external RAM a line of
+ * the cache at a time and waits for each, the DMA streams it. A stream is leased for a copy only (the drivers need theirs);
+ * what the DMA cannot do (no free stream, no memory -> memory, the alignment of the external RAM) is left to memcpy.
+ */
+#define DMA_CONTROLLER      0u
+#define DMA_STREAMS         8u
+#define DMA_ALIGN           64u          /* The longest line of a data cache: the DMA reads the external RAM in lines */
+#define DMA_MAX             0x40000u
+#define DMA_WAIT_MS         20u
+
+static bool dma_copy(void* user, void* dst, const void* src, size_t n, const void* src_end)
+{
+    (void)user;
+    (void)src_end;
+    if ((((uintptr_t)src | n) & (DMA_ALIGN - 1U)) != 0U || n > DMA_MAX)
+        return false;
+    dmdma_lease_t lease = NULL;
+    for (uint32_t st = 0; st < DMA_STREAMS && lease == NULL; st++)
+        lease = dmdma_lease_acquire(DMA_CONTROLLER, (dmdma_stream_t)st);
+    if (lease == NULL)
+        return false;
+    dmdma_transfer_config_t t = {
+        .direction = dmdma_direction_memory_to_memory, .request = 0, .source_address = src, .destination_address = dst,
+        .source_width = dmdma_data_width_byte, .destination_width = dmdma_data_width_byte, .source_increment = true,
+        .destination_increment = true, .circular = false, .priority = dmdma_priority_high, .element_count = n, .timeout_ms = 0,
+    };
+    bool busy = dmdma_lease_start(lease, &t) == 0;
+    bool started = busy;
+    uint32_t t0 = dmosi_get_tick_count();
+    while (busy && dmosi_get_tick_count() - t0 < DMA_WAIT_MS)
+        busy = dmdma_lease_is_busy(lease);
+    if (busy)
+        dmdma_lease_abort(lease);
+    dmdma_lease_release(lease);
+    return started && !busy;
+}
+#endif
+
 static void run(service_t* s)
 {
+#if DMVIEW_DMA
+    libdmview_set_copier(dma_copy, NULL);
+#endif
     uint32_t deadline = 0;              /* Ms until what the view has due, from `deadline_from` */
     uint32_t deadline_from = dmosi_get_tick_count();
     while (!libsystemd_stop_requested())
@@ -653,12 +757,24 @@ static void run(service_t* s)
 
         /* The owner's view, then the rented ones over it (what the owner drew over a rent is the rent's again) */
         libdmview_rect_t changed = { 0, 0, 0, 0 };
-        bool drawn = s->view != NULL && libdmview_render(s->view, &s->surface, &changed) > 0;
+        bool drawn;
+        const bool banded = s->banded && s->view != NULL;
+        if (banded)
+            drawn = libdmview_render_banded(s->view, &s->surface, s->band, BAND_ROWS, turn_band, s, &s->last, &changed) > 0;
+        else
+            drawn = s->view != NULL && libdmview_render(s->view, &s->surface, &changed) > 0;
         libdmview_rect_t rented;
         if (drawn)
             libdmview_rents_damage(s->rents, &changed);
         if (libdmview_rents_render(s->rents, &s->surface, &rented) > 0)
         {
+            if (s->banded)
+            {
+                /* A rent draws over the whole frame, which only the turned buffer holds: not banded */
+                s->banded = false;
+                libdmview_invalidate(s->view);
+                continue;
+            }
             changed = drawn ? rect_union(&changed, &rented) : rented;
             drawn = true;
         }
@@ -666,6 +782,11 @@ static void run(service_t* s)
         if (drawn)
         {
             dmdrvi_gfx_rect_t area = { (uint16_t)changed.x, (uint16_t)changed.y, changed.w, changed.h };
+            if (banded && s->banded)
+            {
+                (void)swap_banded(s, &changed);
+                continue;
+            }
             if (s->turned != NULL && s->swap)
             {
                 swap_turned(s, &changed);
@@ -732,6 +853,8 @@ int main(int argc, char* argv[])
     libdmview_close(s.view);
     if (s.turned != NULL)
         Dmod_Free(s.turned);
+    if (s.band != NULL)
+        Dmod_Free(s.band);
     if (s.view_path != NULL)
         Dmod_Free(s.view_path);
     libdmview_display_unregister(s.display);

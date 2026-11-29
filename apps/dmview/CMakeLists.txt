@@ -37,3 +37,11 @@ dmod_link_modules(${DMOD_MODULE_NAME}
 target_link_libraries(${DMOD_MODULE_NAME}
     libdmview_if
 )
+
+# dmdma: long runs of image lines (a wallpaper) copied by the DMA - a package of a CPU family, so not on the host
+if(DMOD_CPU_FAMILY)
+    dmod_link_modules(${DMOD_MODULE_NAME}
+        dmdma
+    )
+    target_compile_definitions(${DMOD_MODULE_NAME} PRIVATE DMVIEW_DMA=1)
+endif()

@@ -64,9 +64,17 @@ static inline void rect_add(rect_t* to, const rect_t* r)
 
 /* ---- Pixels ---- */
 
+/* A channel of 8 bits to 5 / 6 and back, each to the nearest level (x * 31 / 255 rounded, without a division); a level back to
+ * 8 bits with its bits repeated (31 -> 255, 1 -> 8): truncating both ways took every blend a level down, a faint translucent
+ * layer (a shadow) a whole visible step */
+static inline uint32_t pack5(uint32_t x) { return (x * 249u + 1014u) >> 11; }
+static inline uint32_t pack6(uint32_t x) { return (x * 253u + 505u) >> 10; }
+static inline uint32_t expand5(uint32_t v) { return (v << 3) | (v >> 2); }
+static inline uint32_t expand6(uint32_t v) { return (v << 2) | (v >> 4); }
+
 static inline uint16_t to_rgb565(uint32_t c)
 {
-    return (uint16_t)(((c >> 8) & 0xF800u) | ((c >> 5) & 0x07E0u) | ((c >> 3) & 0x001Fu));
+    return (uint16_t)((pack5((c >> 16) & 0xFFu) << 11) | (pack6((c >> 8) & 0xFFu) << 5) | pack5(c & 0xFFu));
 }
 
 /* (src * a + dst * (255 - a)) / 255 for one channel */
@@ -79,9 +87,9 @@ static inline uint32_t mix(uint32_t src, uint32_t dst, uint32_t a)
 static inline uint16_t blend565(uint16_t d, uint32_t color)
 {
     uint32_t a = color >> 24;
-    uint32_t dr = ((d >> 11) & 0x1Fu) << 3, dg = ((d >> 5) & 0x3Fu) << 2, db = (d & 0x1Fu) << 3;
-    return (uint16_t)(((mix((color >> 16) & 0xFFu, dr, a) & 0xF8u) << 8) |
-                      ((mix((color >> 8) & 0xFFu, dg, a) & 0xFCu) << 3) | (mix(color & 0xFFu, db, a) >> 3));
+    uint32_t dr = expand5((d >> 11) & 0x1Fu), dg = expand6((d >> 5) & 0x3Fu), db = expand5(d & 0x1Fu);
+    return (uint16_t)((pack5(mix((color >> 16) & 0xFFu, dr, a)) << 11) |
+                      (pack6(mix((color >> 8) & 0xFFu, dg, a)) << 5) | pack5(mix(color & 0xFFu, db, a)));
 }
 
 static inline uint32_t blend8888(uint32_t d, uint32_t color)
@@ -175,6 +183,7 @@ typedef struct image
     uint16_t            width, height;
     uint32_t            stride, alpha_stride;
     uint8_t*            data;               /* The whole file */
+    uint8_t*            raw;                /* What was allocated for it (the pixels are aligned to IMAGE_ALIGN) */
     const uint8_t*      pixels;
     const uint8_t*      alpha;              /* RGB565A8 */
     uint32_t*           palette;            /* I8: DMVI_PALETTE_MAX colors, the missing ones transparent */
@@ -271,6 +280,7 @@ struct libdmview
 
     /* Drawing */
     bool            full;           /* Everything has to be drawn */
+    bool            preloaded;      /* The images of what is not shown yet were handed to the loader (exec_preload) */
     rect_t          damage;         /* An area to be drawn (libdmview_invalidate_rect()): empty when none */
     bool            any_dirty;
     bool            any_scrolled;       /* A box's SCROLLED due */
@@ -278,6 +288,11 @@ struct libdmview
     rect_t          occluder_clip;  /* The root's clip from that box on */
     const libdmview_surface_t* surface;
     uint16_t        surface_w, surface_h;
+    void*           band_buf;           /* libdmview_render_banded(): where a band is drawn, its rows, who gets it */
+    uint32_t        band_rows;
+    libdmview_band_fn band_fn;
+    bool            band_cull;          /* A band after the first: the boxes outside it are skipped, what the first one found is kept */
+    void*           band_user;
 
     /* Execution */
     bool            drawing;        /* A draw pass - else a handler */
@@ -349,6 +364,8 @@ void            images_free_slots(struct libdmview* v);
 const image_t*  images_get(struct libdmview* v, uint32_t pc, const char* source);   /* NULL: nothing to draw */
 void            images_reload(struct libdmview* v, const char* source);
 void            images_poll(struct libdmview* v);          /* Redraws what waited for an image the loader read */
+void            images_preload(struct libdmview* v, image_slot_t* sl, const char* source);  /* Read by the loader before it is shown */
+void            exec_preload(struct libdmview* v);         /* Every image not drawn yet, to the loader */
 void            draw_image(const libdmview_surface_t* s, const rect_t* clip, int32_t x, int32_t y, int32_t w, int32_t h,
                            const image_t* image, uint32_t alpha, uint8_t align);
 void            draw_icon(const libdmview_surface_t* s, const rect_t* clip, int32_t x, int32_t y, int32_t w, int32_t h,
