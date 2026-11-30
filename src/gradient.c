@@ -85,6 +85,17 @@ static inline uint16_t dither565(uint32_t c, uint32_t t)
                       quantize(c & 0xFFu, 31u, threshold));
 }
 
+/* A translucent color over an RGB565 pixel, the result dithered too: a translucent gradient (a glow fading out, glass) blended
+ * to the nearest level showed rings where its alpha crossed a level */
+static inline uint16_t blend_dither565(uint16_t d, uint32_t color, uint32_t t)
+{
+    uint32_t a = color >> 24;
+    uint32_t r = mix((color >> 16) & 0xFFu, expand5((d >> 11) & 0x1Fu), a);
+    uint32_t g = mix((color >> 8) & 0xFFu, expand6((d >> 5) & 0x3Fu), a);
+    uint32_t b = mix(color & 0xFFu, expand5(d & 0x1Fu), a);
+    return dither565((r << 16) | (g << 8) | b, t);
+}
+
 static void build_palette(grad_t* g, const dmv_stop_t* stops, uint8_t format)
 {
     const dmv_stop_t* st = stops + g->first;
@@ -202,6 +213,14 @@ static void solid(const libdmview_surface_t* s, const paint_t* paint, int32_t y,
 {
     const grad_t* g = paint->grad;
     uint32_t c = faded(g->lut[index], paint->alpha);
+    if (s->format == DMDRVI_GFX_PIXEL_FORMAT_RGB565 && (!g->opaque || paint->alpha < 255u) && (c >> 24) != 0u)
+    {
+        const uint8_t* bt = bayer[y & 3];
+        uint16_t* q = (uint16_t*)((uint8_t*)s->pixels + (uint32_t)y * s->stride);
+        for (int32_t x = x0; x < x1; x++)
+            q[x] = blend_dither565(q[x], c, bt[x & 3]);
+        return;
+    }
     if (!g->opaque || paint->alpha < 255u || s->format != DMDRVI_GFX_PIXEL_FORMAT_RGB565)
     {
         draw_span(s, y, x0, x1, c);
@@ -265,8 +284,13 @@ static void put(const libdmview_surface_t* s, const paint_t* paint, int32_t y, i
         }
         else
         {
+            const uint8_t* t = bayer[y & 3];
             for (uint32_t i = 0; i < n; i++)
-                p[i] = blend565(p[i], faded(lut[idx[i]], alpha));
+            {
+                uint32_t c = faded(lut[idx[i]], alpha);
+                if ((c >> 24) != 0u)
+                    p[i] = blend_dither565(p[i], c, t[((uint32_t)x0 + i) & 3u]);
+            }
         }
         return;
     }

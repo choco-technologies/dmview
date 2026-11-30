@@ -16,10 +16,8 @@ static bool is_view(libdmview_t v)
     return v != NULL && v->magic == VIEW_MAGIC;
 }
 
-dmod_libdmview_api_declaration(1.0, int, _render, ( libdmview_t view, const libdmview_surface_t* surface, libdmview_rect_t* changed ))
+static int render_impl(struct libdmview* view, const libdmview_surface_t* surface, libdmview_rect_t* changed)
 {
-    if (!is_view(view) || surface == NULL || surface->pixels == NULL)
-        return -EINVAL;
     if (!draw_supported(surface->format))
         return -ENOTSUP;
     if (surface->width != view->surface_w || surface->height != view->surface_h)
@@ -33,7 +31,11 @@ dmod_libdmview_api_declaration(1.0, int, _render, ( libdmview_t view, const libd
     view->surface = surface;
     exec_draw(view, &c);
     view->surface = NULL;
-
+    if (!view->preloaded && !rect_empty(&c))
+    {
+        view->preloaded = true;
+        exec_preload(view);
+    }
     if (changed != NULL)
     {
         changed->x = (int16_t)c.x0;
@@ -42,6 +44,33 @@ dmod_libdmview_api_declaration(1.0, int, _render, ( libdmview_t view, const libd
         changed->h = (uint16_t)(rect_empty(&c) ? 0 : c.y1 - c.y0);
     }
     return rect_empty(&c) ? 0 : 1;
+}
+
+dmod_libdmview_api_declaration(1.0, int, _render, ( libdmview_t view, const libdmview_surface_t* surface, libdmview_rect_t* changed ))
+{
+    if (!is_view(view) || surface == NULL || surface->pixels == NULL)
+        return -EINVAL;
+    return render_impl(view, surface, changed);
+}
+
+dmod_libdmview_api_declaration(1.0, int, _render_banded, ( libdmview_t view, const libdmview_surface_t* surface, void* buffer,
+                                                            uint32_t band_rows, libdmview_band_fn fn, void* user,
+                                                            const libdmview_rect_t* also, libdmview_rect_t* changed ))
+{
+    if (!is_view(view) || surface == NULL || buffer == NULL || band_rows == 0 || fn == NULL)
+        return -EINVAL;
+    if (also != NULL && also->w != 0 && also->h != 0 && (view->full || view->any_dirty || !rect_empty(&view->damage)))
+    {
+        rect_t extra = { also->x, also->y, also->x + also->w, also->y + also->h };
+        rect_add(&view->damage, &extra);
+    }
+    view->band_buf = buffer;
+    view->band_rows = band_rows;
+    view->band_fn = fn;
+    view->band_user = user;
+    int ret = render_impl(view, surface, changed);
+    view->band_fn = NULL;
+    return ret;
 }
 
 /* ---- Time ---- */

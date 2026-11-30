@@ -56,6 +56,35 @@ dmod_libdmview_api(1.0, void, _close, ( libdmview_t view ));
  */
 dmod_libdmview_api(1.0, int, _render, ( libdmview_t view, const libdmview_surface_t* surface, libdmview_rect_t* changed ));
 
+/**
+ * @brief Receives a part of a banded render: @p area of the view is drawn in @p band. @p band's pixels are addressed
+ *        with the view's coordinates (pixel (x, y) of the view is at pixels + y * stride + x * bytes) but only the rows
+ *        of @p area are valid, and only until the callback returns.
+ */
+typedef void (*libdmview_band_fn)(void* user, const libdmview_surface_t* band, const libdmview_rect_t* area);
+
+/**
+ * @brief Like libdmview_render(), but without a surface of the view's size: what changed is drawn a band of
+ *        @p band_rows rows at a time into @p buffer (band_rows * width * bytes per pixel bytes - best internal RAM),
+ *        and each band is handed to @p fn, which puts it where it belongs (turned, converted, ...).
+ *        Only the size and format of @p surface are used (its pixels are not). When anything changes, @p also (may
+ *        be NULL) is drawn again too - what a buffer that is behind by a frame needs.
+ * @return as libdmview_render()
+ */
+dmod_libdmview_api(1.0, int, _render_banded, ( libdmview_t view, const libdmview_surface_t* surface, void* buffer,
+                                                 uint32_t band_rows, libdmview_band_fn fn, void* user,
+                                                 const libdmview_rect_t* also, libdmview_rect_t* changed ));
+
+/**
+ * @brief Copies @p n bytes from @p src to @p dst - e.g. by DMA - and returns when they are there; false when it cannot (the
+ *        caller copies them itself). Used for long runs of image lines; @p src_end is the end of the image (what may be read
+ *        ahead). The CPU's writes of the image are in the memory (the loader made them visible to the DMA).
+ */
+typedef bool (*libdmview_copy_fn)(void* user, void* dst, const void* src, size_t n, const void* src_end);
+
+/** @brief The copier of the image lines (NULL: memcpy) - of every view. */
+dmod_libdmview_api(1.0, void, _set_copier, ( libdmview_copy_fn fn, void* user ));
+
 /** @brief Draw everything on the next libdmview_render(). */
 dmod_libdmview_api(1.0, void, _invalidate, ( libdmview_t view ));
 

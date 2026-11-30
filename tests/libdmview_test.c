@@ -584,7 +584,18 @@ DMOD_TEST_STEP(libdmview_draws_gradients)
         varied_rows += (px16(0, y) != px16(1, y) || px16(1, y) != px16(2, y)) ? 1u : 0u;
     DMOD_TEST_EXPECT_TRUE(dithered_error * 3u < cut_error);
     DMOD_TEST_EXPECT_TRUE(varied_rows > 8u);        /* A vertical gradient's lines are patterns */
-    DMOD_TEST_EXPECT_EQ(px16(32, 12) & 0xF800u, 0x8000u);    /* Blended: half white */
+    /* Blended (transparent to white over black): dithered, so a pixel is one level or the next - a block of 4x4 of them is what the
+       32-bit render has there, to a few steps */
+    int32_t blend_want = 0, blend_got = 0;
+    for (int y = 12; y < 16; y++)
+    {
+        for (int x = 30; x < 34; x++)
+        {
+            blend_want += (int32_t)((px(x, y) >> 16) & 0xFFu);
+            blend_got += (int32_t)((px16(x, y) >> 11) * 255u / 31u);
+        }
+    }
+    DMOD_TEST_EXPECT_TRUE(blend_got - blend_want <= 16 * 8 && blend_want - blend_got <= 16 * 8);
 }
 
 static uint16_t rd16le(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
