@@ -296,6 +296,18 @@ dmod_libdmview_api(1.0, int, _rent_set_rect, ( uint32_t rent, const libdmview_re
 /** @brief Show the rent or not (an application that is not shown is not drawn, takes no input and runs no timers): "rent.visible". -ENOENT, -EPERM. */
 dmod_libdmview_api(1.0, int, _rent_set_visible, ( uint32_t rent, bool visible ));
 
+/**
+ * @brief The application in a rent tells its owner that it wants text (a text field is in use) or no longer does.
+ *
+ * The owner sees "rent.text.on" or "rent.text.off" (value: the id of the rent) in its claim and decides what to do - phoneui
+ * makes room and rents a strip of the screen to the on-screen keyboard. The characters then come as the keys do: to the rent that has the focus.
+ *
+ * @param claim  The claim of the application, the one that took a rent
+ * @param wanted true: it wants the keyboard, false: it does not any more
+ * @return 0, -ENOENT (the claim is not in a rent, or the owner is gone)
+ */
+dmod_libdmview_api(1.0, int, _rent_request_text, ( uint32_t claim, bool wanted ));
+
 /** @brief The keys go to this rent (and to no other of the claim): "rent.focus" - false: to the owner. -ENOENT, -EPERM. */
 dmod_libdmview_api(1.0, int, _rent_set_focus, ( uint32_t rent, bool focus ));
 

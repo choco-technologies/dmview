@@ -43,6 +43,10 @@ owner (phoneui)                              application                        
    (released the claim, or ended). The rent stays and can be taken again. When the owner takes the rent back
    (`libdmview_rent_release()`) it is gone, with no event, and the application's claim gets `-ENOENT`, like an application whose display is gone. `libdmview_rent_set_visible(false)`
    puts an application aside: it is not drawn, takes no input and runs no timers, and is told (`"rent.visible"`).
+6. **Text.** An application that has a text field in use says so (`libdmview_rent_request_text(claim, true)`, and `false` when it is done); the owner
+   gets `"rent.text.on"` / `"rent.text.off"` with the id of the rent and does what suits its screen - phoneui makes the rent smaller and
+   rents the strip below it to the on-screen keyboard. The characters come as the keys do, to the rent that has the focus: the application
+   does not know where they were typed.
 
 Turning a view (a portrait view on a landscape display) works for the whole frame as before: the rectangles are in the owner's view, and
 the service turns the touches back before it routes them.
