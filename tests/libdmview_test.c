@@ -1236,6 +1236,13 @@ DMOD_TEST_STEP(libdmview_rents_are_taken_by_name)
     DMOD_TEST_EXPECT_TRUE(event_is(child, "rent.focus", 0));
     DMOD_TEST_EXPECT_EQ(libdmview_rent_set_escape(rent, 0x29), 0);
 
+    /* The application wants text (or no longer): the owner is told which rent, a claim that is not in a rent has no owner to tell */
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_request_text(child, true), 0);
+    DMOD_TEST_EXPECT_TRUE(event_is(o.owner, "rent.text.on", (int32_t)rent));
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_request_text(child, false), 0);
+    DMOD_TEST_EXPECT_TRUE(event_is(o.owner, "rent.text.off", (int32_t)rent));
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_request_text(o.owner, true), -ENOENT);
+
     /* The application leaves: the owner is told, the rent stays and can be taken again */
     DMOD_TEST_EXPECT_EQ(libdmview_release(child), 0);
     DMOD_TEST_EXPECT_TRUE(event_is(o.owner, "rent.closed", (int32_t)rent));

@@ -88,9 +88,10 @@ The application:
 |----------|-------------|
 | `libdmview_claim(name, view, &claim)` | `name` is the one of the rent instead of a display's: `-EACCES` (bound to another process), `-EBUSY` (taken), `-ENODEV` (no such rent) |
 | `int libdmview_rent_get_size(uint32_t claim, uint16_t* width, uint16_t* height)` | The size of its rent; `-ENOENT` when the claim is not in one |
+| `int libdmview_rent_request_text(uint32_t claim, bool wanted)` | It wants text (a text field is in use) or no longer does: the owner gets `"rent.text.on"` / `"rent.text.off"`; `-ENOENT` when the claim is not in a rent |
 
 Events of the channel of a claim: the application gets `"rent.size"` (value: `width << 16 | height`), `"rent.visible"` and `"rent.focus"` (0 or
-1); the owner gets `"rent.open"` and `"rent.closed"` (value: the id of the rent).
+1); the owner gets `"rent.open"`, `"rent.closed"`, `"rent.text.on"` and `"rent.text.off"` (value: the id of the rent).
 
 The service of a display:
 

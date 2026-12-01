@@ -1090,6 +1090,18 @@ dmod_libdmview_api_declaration(1.0, int, _rent_set_focus, ( uint32_t rent, bool 
     return ret;
 }
 
+dmod_libdmview_api_declaration(1.0, int, _rent_request_text, ( uint32_t claim, bool wanted ))
+{
+    if (g_lock == NULL)
+        return -ENOENT;
+    dmosi_mutex_lock(g_lock);
+    rent_t* r = find_rent_of(claim);
+    if (r != NULL)
+        queue_event(r->owner, wanted ? "rent.text.on" : "rent.text.off", (int32_t)r->id);
+    dmosi_mutex_unlock(g_lock);
+    return (r != NULL) ? 0 : -ENOENT;
+}
+
 dmod_libdmview_api_declaration(1.0, int, _rent_set_escape, ( uint32_t rent, uint16_t key ))
 {
     if (g_lock == NULL)
