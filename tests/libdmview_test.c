@@ -764,6 +764,41 @@ DMOD_TEST_STEP(libdmview_blurs_the_current_backdrop_below_sharp_foreground)
     DMOD_TEST_EXPECT_EQ(libdmview_render(g_view, &g_s32, &changed), 1);
     DMOD_TEST_EXPECT_EQ(px(31, 25), 0xFF00FF00U);
     DMOD_TEST_EXPECT_EQ(px(33, 25), 0xFF0000FFU);
+
+    /* A rectangular RGB565 backdrop can fold its tint into the scaled samples. */
+    DMOD_TEST_EXPECT_EQ(libdmview_set_int(g_view, "y", 8), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_set_int(g_view, "radius", 0), 0);
+    libdmview_invalidate(g_view);
+    DMOD_TEST_EXPECT_EQ(libdmview_render(g_view, &g_s16, &changed), 1);
+    const uint16_t rgb = px16(31, 25);
+    DMOD_TEST_EXPECT_TRUE((rgb & 0x07E0U) > 0 && (rgb & 31U) > 0);
+    DMOD_TEST_EXPECT_EQ(rgb & 0xF800U, 0U);
+    DMOD_TEST_EXPECT_EQ(px16(31, 15), 0xFFFFU);
+}
+
+static void record_band_area(void* user, const libdmview_surface_t* surface, const libdmview_rect_t* area)
+{
+    (void)surface;
+    *(libdmview_rect_t*)user = *area;
+}
+
+DMOD_TEST_STEP(libdmview_copies_old_damage_without_redrawing_it_for_a_backdrop_view)
+{
+    libdmview_rect_t changed, copied;
+    uint32_t buffer[W];
+    const libdmview_rect_t previous = { 0, 0, W, H };
+    DMOD_TEST_EXPECT_TRUE(open_fixture(FIXTURE("backdrop.dmv")));
+    if (g_view == NULL)
+        return;
+
+    DMOD_TEST_EXPECT_EQ(libdmview_set_int(g_view, "y", -48), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_render(g_view, &g_s32, NULL), 1);
+    DMOD_TEST_EXPECT_EQ(libdmview_set_int(g_view, "marker", (int32_t)0xFF00FF00U), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_render_banded(g_view, &g_s32, buffer, 1, record_band_area, &copied,
+                                               &previous, &changed), 1);
+    DMOD_TEST_EXPECT_TRUE(rect_is(&changed, 48, 42, 8, 4));
+    DMOD_TEST_EXPECT_TRUE(rect_is(&copied, 0, 0, W, H));
+    DMOD_TEST_EXPECT_EQ(px(50, 44), 0xFF00FF00U);
 }
 
 DMOD_TEST_STEP(libdmview_runs_long_press_and_timers)

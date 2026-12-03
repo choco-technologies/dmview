@@ -281,6 +281,7 @@ struct libdmview
     /* Drawing */
     bool            full;           /* Everything has to be drawn */
     bool            has_backdrop;   /* Reads its fully composited background */
+    bool            probing_backdrop; /* Find visible filters during the layout pass */
     rect_t          backdrop_bounds; /* Union of the visible filters' sampling areas */
     rect_t          render_clip;    /* Region reconstructed under the filters in this pass */
     uint32_t*       backdrop_pixels;
@@ -387,8 +388,8 @@ void        view_mark_dirty(struct libdmview* v, int32_t box);
 /* exec.c */
 void        exec_handler(struct libdmview* v, int32_t box, uint16_t label);
 void        exec_draw(struct libdmview* v, rect_t* changed);
-void        draw_backdrop(struct libdmview* v, const rect_t* box, const rect_t* output,
-                          const rect_t* source, int32_t sigma, int32_t radius, uint32_t alpha);
+bool        draw_backdrop(struct libdmview* v, const rect_t* box, const rect_t* output,
+                          const rect_t* source, int32_t sigma, int32_t radius, uint32_t alpha, uint32_t tint);
 
 /* draw.c - everything clipped to `clip`, drawn with a paint */
 bool        draw_supported(uint8_t format);

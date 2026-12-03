@@ -137,8 +137,44 @@ static void paint_blur(const libdmview_surface_t* surface, const uint32_t* pixel
     }
 }
 
-void draw_backdrop(struct libdmview* v, const rect_t* box, const rect_t* output, const rect_t* source,
-                   int32_t sigma, int32_t radius, uint32_t alpha)
+/* Interpolate four-pixel cells into RGB565 runs. Within one cell both
+ * packed color pairs are affine, so advancing a pixel needs only adds. */
+static void paint_blur_565(const libdmview_surface_t* surface, const uint32_t* pixels,
+                           const rect_t* output, const rect_t* source, int32_t width, int32_t height)
+{
+    const uint32_t mask = 0x00FF00FFU;
+    const int32_t origin = source->x0 + 2;
+    for (int32_t y = output->y0; y < output->y1; y++)
+    {
+        const int32_t sy = max32(0, y - source->y0 - 2);
+        const uint32_t weight = (uint32_t)(sy & 3) * 64U;
+        const uint32_t* top = pixels + (sy >> 2) * width;
+        const uint32_t* bottom = pixels + min32((sy >> 2) + 1, height - 1) * width;
+        uint16_t* row = (uint16_t*)((uint8_t*)surface->pixels + (size_t)y * surface->stride);
+        int32_t x = output->x0;
+        int32_t column = max32(0, x - origin) >> 2;
+        uint32_t left = lerp(top[column], bottom[column], weight);
+        for (; x < min32(origin, output->x1); x++)
+            row[x] = to_rgb565(left);
+        while (x < output->x1)
+        {
+            const int32_t phase = (x - origin) & 3;
+            const int32_t stop = min32(x + 4 - phase, output->x1);
+            const int32_t next = min32(column + 1, width - 1);
+            const uint32_t right = lerp(top[next], bottom[next], weight);
+            const uint32_t l0 = left & mask, l1 = (left >> 8) & mask;
+            const uint32_t d0 = (right & mask) - l0, d1 = ((right >> 8) & mask) - l1;
+            uint32_t p0 = l0 * 4U + d0 * (uint32_t)phase, p1 = l1 * 4U + d1 * (uint32_t)phase;
+            for (; x < stop; x++, p0 += d0, p1 += d1)
+                row[x] = to_rgb565(((p0 >> 2) & mask) | ((p1 << 6) & 0xFF00FF00U));
+            column = next;
+            left = right;
+        }
+    }
+}
+
+bool draw_backdrop(struct libdmview* v, const rect_t* box, const rect_t* output, const rect_t* source,
+                   int32_t sigma, int32_t radius, uint32_t alpha, uint32_t tint)
 {
     const int32_t source_w = source->x1 - source->x0, source_h = source->y1 - source->y0;
     int32_t step = sigma >= 6 ? 4 : sigma >= 3 ? 2 : 1;
@@ -154,7 +190,7 @@ void draw_backdrop(struct libdmview* v, const rect_t* box, const rect_t* output,
     {
         uint32_t* pixels = Dmod_Malloc(2U * count * sizeof(*pixels));
         if (pixels == NULL)
-            return;
+            return false;
         Dmod_Free(v->backdrop_pixels);
         v->backdrop_pixels = pixels;
         v->backdrop_capacity = count;
@@ -171,5 +207,15 @@ void draw_backdrop(struct libdmview* v, const rect_t* box, const rect_t* output,
         blur_lines(scratch, pixels, width, height, width, 1, kernel);
     }
     radius = max32(0, min32(radius, min32(box->x1 - box->x0, box->y1 - box->y0) / 2));
-    paint_blur(v->surface, pixels, box, output, source, step, width, height, radius, alpha, rgb565);
+    /* A uniform tint commutes with interpolation. Blend it at the smaller
+     * resolution to avoid another read and write of every surface pixel. */
+    if (tint >> 24)
+        for (size_t i = 0; i < count; i++)
+            pixels[i] = blend8888(pixels[i], tint);
+
+    if (rgb565 && step == 4 && radius == 0 && alpha == 255U)
+        paint_blur_565(v->surface, pixels, output, source, width, height);
+    else
+        paint_blur(v->surface, pixels, box, output, source, step, width, height, radius, alpha, rgb565);
+    return true;
 }

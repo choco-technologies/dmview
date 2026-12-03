@@ -5,6 +5,8 @@
 
 .var    $source, int, #FFFF0000
 .var    $y, int, 8
+.var    $radius, int, 4
+.var    $marker, int, #FFFFFFFF
 
 draw:
         FILL    #0000FF
@@ -12,7 +14,11 @@ draw:
         FILL    $source
         END
         BOX     @glass, 8, $y, 48, 32
-        BACKDROP 0, 0, 48, 32, 6, 4
+        BACKDROP 0, 0, 48, 32, 6, $radius
+        FILL    #20000000
         RECT    22, 6, 4, 4, #FFFFFF
+        END
+        BOX     @marker, 48, 42, 8, 4, OPAQUE
+        FILL    $marker
         END
         RET

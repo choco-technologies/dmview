@@ -516,6 +516,8 @@ static void run(struct libdmview* v, uint32_t pc, bool box_region)
                     const rect_t screen = { 0, 0, v->surface_w, v->surface_h };
                     const rect_t sample = rect_and(expanded, &screen);
                     rect_add(&v->backdrop_bounds, &sample);
+                    if (v->probing_backdrop)
+                        break;
                     const rect_t damaged = rect_and(sample, &v->render_clip);
                     if (!rect_empty(&damaged))
                     {
@@ -523,7 +525,19 @@ static void run(struct libdmview* v, uint32_t pc, bool box_region)
                             damaged.x1 != sample.x1 || damaged.y1 != sample.y1)
                             v->full = true;     /* Newly visible filter: replay its whole background. */
                         else
-                            draw_backdrop(v, &box, &output, &sample, blur, radius, f->alpha);
+                        {
+                            /* A matching solid tint can be folded into the filter's resampling. */
+                            const uint8_t* fill = v->code + next;
+                            const bool fold = s->format == DMDRVI_GFX_PIXEL_FORMAT_RGB565 &&
+                                              radius == 0 && f->alpha == 255U &&
+                                              output.x0 == f->clip.x0 && output.y0 == f->clip.y0 &&
+                                              output.x1 == f->clip.x1 && output.y1 == f->clip.y1 &&
+                                              next < v->code_size && fill[0] == DMV_OP_FILL &&
+                                              !VARBIT(fill, 0) && (fill[3] & DMV_PAINT_GRADIENT) == 0;
+                            const uint32_t tint = fold ? rd32(fill + OPOFF(FILL, 0)) : 0;
+                            if (draw_backdrop(v, &box, &output, &sample, blur, radius, f->alpha, tint) && fold)
+                                next += fill[1];
+                        }
                     }
                 }
                 break;
@@ -771,7 +785,13 @@ static int32_t find_occluder(struct libdmview* v, const rect_t* area, rect_t* vi
         f->view_clip = (rect_t){ 0, 0, v->surface_w, v->surface_h };
         f->box = ROOT;
         f->alpha = 255u;
+        v->backdrop_bounds = (rect_t){ 0, 0, 0, 0 };
+        v->probing_backdrop = v->has_backdrop;
         run(v, v->entry * DMV_CODE_WORD, false);
+        v->probing_backdrop = false;
+        /* An opaque layer could hide the source of a visible backdrop. */
+        if (!rect_empty(&v->backdrop_bounds))
+            return -1;
     }
 
     int32_t best = -1;
@@ -810,8 +830,7 @@ static void redraw_one(struct libdmview* v, int32_t target, const rect_t* area)
         {
             for (uint32_t i = 0; i < v->box_count; i++)
                 v->boxes[i].flags &= (uint8_t)~(BOXF_VISIBLE | BOXF_DIRTY);
-            /* An opaque layer can hide the source of a later backdrop filter. */
-            occluder = v->has_backdrop ? -1 : find_occluder(v, &clip, &shown, true);
+            occluder = find_occluder(v, &clip, &shown, true);
             for (uint32_t i = 0; i < v->box_count; i++)
                 v->boxes[i].flags &= (uint8_t)~(BOXF_VISIBLE | BOXF_DIRTY);
         }
