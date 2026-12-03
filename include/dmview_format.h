@@ -25,7 +25,7 @@
 
 /** Format version this header describes. */
 #define DMV_VERSION_MAJOR        0
-#define DMV_VERSION_MINOR        6
+#define DMV_VERSION_MINOR        7
 
 /** Header size: version 0.2 added the gradient tables at its end (0.3:
  * OPACITY, 0.4: ICON, 0.5: APPEND - no change to the header). */
@@ -93,6 +93,7 @@ typedef enum
     DMV_OP_TEXT      = 0x18,
     DMV_OP_IMAGE     = 0x19,
     DMV_OP_ICON      = 0x1A,
+    DMV_OP_BACKDROP_BLUR = 0x1B, /**< Version 0.7 */
 
     /* Variables */
     DMV_OP_SET       = 0x40,
@@ -599,6 +600,8 @@ static const dmv_opcode_info_t dmv_opcode_table[DMV_OPCODE_TABLE_SIZE] = {
     OP(DMV_OP_TEXT,     "TEXT",     DRAW,   7, 0, F_ALIGN, true,  V16, V16, V16, V16, STR, FONT, COLOR),
     OP(DMV_OP_IMAGE,    "IMAGE",    DRAW,   5, 0, F_ALIGN, true,  V16, V16, V16, V16, STR),
     OP(DMV_OP_ICON,     "ICON",     DRAW,   6, 0, F_ALIGN, true,  V16, V16, V16, V16, STR, COLOR),
+
+    OP(DMV_OP_BACKDROP_BLUR, "BACKDROP", DRAW, 6, 0, F_NONE, false, V16, V16, V16, V16, V16, V16),
 
     OP(DMV_OP_SET,      "SET",      VARIA,  2, 0, F_NONE,  false, VAR, V32),
     OP(DMV_OP_ADD,      "ADD",      VARIA,  2, 0, F_NONE,  false, VAR, V32),

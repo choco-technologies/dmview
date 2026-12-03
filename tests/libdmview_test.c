@@ -739,6 +739,33 @@ DMOD_TEST_STEP(libdmview_retains_text_dependencies_outside_a_partial_redraw)
     DMOD_TEST_EXPECT_TRUE(has_text);
 }
 
+DMOD_TEST_STEP(libdmview_blurs_the_current_backdrop_below_sharp_foreground)
+{
+    libdmview_rect_t changed;
+    DMOD_TEST_EXPECT_TRUE(open_fixture(FIXTURE("backdrop.dmv")));
+    if (g_view == NULL)
+        return;
+
+    DMOD_TEST_EXPECT_EQ(libdmview_render(g_view, &g_s32, &changed), 1);
+    const uint32_t first = px(31, 25);
+    DMOD_TEST_EXPECT_TRUE(((first >> 16) & 255U) > 0 && (first & 255U) > 0);
+    DMOD_TEST_EXPECT_EQ(px(5, 25), 0xFFFF0000U);
+    DMOD_TEST_EXPECT_EQ(px(31, 15), 0xFFFFFFFFU);
+
+    DMOD_TEST_EXPECT_EQ(libdmview_set_int(g_view, "source", (int32_t)0xFF00FF00U), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_render(g_view, &g_s32, &changed), 1);
+    const uint32_t second = px(31, 25);
+    DMOD_TEST_EXPECT_TRUE(((second >> 8) & 255U) > 0 && (second & 255U) > 0);
+    DMOD_TEST_EXPECT_EQ((second >> 16) & 255U, 0U);
+    DMOD_TEST_EXPECT_EQ(px(31, 15), 0xFFFFFFFFU);
+    DMOD_TEST_EXPECT_EQ(libdmview_render(g_view, &g_s32, &changed), 0);
+
+    DMOD_TEST_EXPECT_EQ(libdmview_set_int(g_view, "y", -48), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_render(g_view, &g_s32, &changed), 1);
+    DMOD_TEST_EXPECT_EQ(px(31, 25), 0xFF00FF00U);
+    DMOD_TEST_EXPECT_EQ(px(33, 25), 0xFF0000FFU);
+}
+
 DMOD_TEST_STEP(libdmview_runs_long_press_and_timers)
 {
     int32_t value = 0;

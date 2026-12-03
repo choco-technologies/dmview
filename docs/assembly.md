@@ -425,6 +425,7 @@ views, so a view names them without a path.
 | 0x18 | `TEXT` | `x, y, w, h, str, font, color, align` | Text laid out in the rectangle x/y/w/h |
 | 0x19 | `IMAGE` | `x, y, w, h, str, align` | Image from the file `str` (path, literal or string variable) placed in the rectangle x/y/w/h - see [Images](#images) |
 | 0x1A | `ICON` | `x, y, w, h, str, color, align` | The image's coverage (alpha) painted with `color` or a gradient - a mask, see [Icons](#icons) |
+| 0x1B | `BACKDROP` | `x, y, w, h, sigma, radius` | Blur previously drawn pixels inside the rectangle. Sigma and corner radius are in pixels. |
 
 `TEXT` alignment flags: horizontal `LEFT` (default), `CENTER`, `RIGHT`;
 vertical `TOP` (default), `MIDDLE`, `BOTTOM`; `WRAP` breaks lines at spaces

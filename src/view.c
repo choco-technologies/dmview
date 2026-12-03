@@ -224,7 +224,7 @@ static void free_view(struct libdmview* v)
         }
     }
     void* blocks[] = { v->code, v->strings, v->vars, v->fonts, v->boxes, v->items, v->gradients, v->stops,
-                       v->ints, v->strs, v->deps, v->dep_counts, v->goto_path, v->goto_taken, v->dir };
+                       v->ints, v->strs, v->deps, v->dep_counts, v->backdrop_pixels, v->goto_path, v->goto_taken, v->dir };
     for (size_t i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++)
     {
         if (blocks[i] != NULL)
@@ -500,6 +500,15 @@ static libdmview_t open_view(const dmv_input_t* input, char* dir, int* status)
         if (status != NULL)
             *status = ret;
         return NULL;
+    }
+
+    for (uint32_t pc = 0; pc < v->code_size; pc += v->code[pc + 1U])
+    {
+        if (v->code[pc] == DMV_OP_BACKDROP_BLUR)
+        {
+            v->has_backdrop = true;
+            break;
+        }
     }
 
     /* .init handlers, before the first draw */

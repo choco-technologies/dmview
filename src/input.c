@@ -64,6 +64,19 @@ dmod_libdmview_api_declaration(1.0, int, _render_banded, ( libdmview_t view, con
         rect_t extra = { also->x, also->y, also->x + also->w, also->y + also->h };
         rect_add(&view->damage, &extra);
     }
+    if (view->has_backdrop)
+    {
+        /* A band cannot supply the previously painted pixels of its neighbours. */
+        if (surface->pixels == NULL)
+            return -ENOTSUP;
+        libdmview_rect_t area;
+        int ret = libdmview_render(view, surface, &area);
+        if (ret > 0)
+            fn(user, surface, &area);
+        if (ret >= 0 && changed != NULL)
+            *changed = area;
+        return ret;
+    }
     view->band_buf = buffer;
     view->band_rows = band_rows;
     view->band_fn = fn;
