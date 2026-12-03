@@ -276,9 +276,6 @@ static void enter_box(struct libdmview* v, const uint8_t* insn)
     b->parent_oy = parent->oy;
     b->parent_clip = parent->view_clip;
     b->flags = (uint8_t)((b->flags | BOXF_VISIBLE) & ~BOXF_DIRTY);
-    if (!v->band_cull)
-        clear_deps(v, (uint32_t)index);     /* (a later band keeps what the first one found: it skips boxes) */
-
     frame_t* f = &v->frames[++v->depth];
     f->ox = x;
     f->oy = y;
@@ -286,6 +283,10 @@ static void enter_box(struct libdmview* v, const uint8_t* insn)
     f->view_clip = b->clip;
     f->box = index;
     f->alpha = parent->alpha;
+    /* A clipped box won't read its paint operands during this pass. Keep
+     * those dependencies, and accumulate them across bands of a redraw. */
+    if (!v->band_cull && !rect_empty(&f->clip) && f->alpha != 0)
+        clear_deps(v, (uint32_t)index);
     if (v->drawing)
         b->seen = (uint8_t)((parent->alpha > 255u) ? 255u : parent->alpha);
 }
@@ -784,8 +785,6 @@ static void redraw_one(struct libdmview* v, int32_t target, const rect_t* area)
             occluder = find_occluder(v, &clip, &shown, true);
             for (uint32_t i = 0; i < v->box_count; i++)
                 v->boxes[i].flags &= (uint8_t)~(BOXF_VISIBLE | BOXF_DIRTY);
-            memset(v->deps, 0, (v->box_count + 1U) * v->dep_words * sizeof(uint32_t));
-            memset(v->dep_counts, 0, v->dep_words * 32U * sizeof(uint16_t));
         }
         v->depth = 0;
         f->ox = 0;
@@ -841,6 +840,14 @@ static bool stays_unseen(struct libdmview* v, const rbox_t* b)
 /* `area` drawn: at once, or - banded - a few rows at a time into the band buffer, each handed on */
 static void redraw(struct libdmview* v, int32_t target, const rect_t* area)
 {
+    /* A full redraw can rebuild the dependency table. Partial root redraws
+     * still traverse the whole layout but paint only the damaged area. */
+    if (target == ROOT && area->x0 == 0 && area->y0 == 0 &&
+        area->x1 == v->surface_w && area->y1 == v->surface_h)
+    {
+        memset(v->deps, 0, (v->box_count + 1U) * v->dep_words * sizeof(uint32_t));
+        memset(v->dep_counts, 0, v->dep_words * 32U * sizeof(uint16_t));
+    }
     if (v->band_fn == NULL)
     {
         redraw_one(v, target, area);

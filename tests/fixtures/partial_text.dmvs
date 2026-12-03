@@ -1,0 +1,14 @@
+; A text dependency outside the area of a partial root redraw
+.view   partial_text
+.size   64, 48
+.entry  draw
+
+.font   fixed, "builtin-8"
+.var    $label, str[16], ""
+
+draw:
+        FILL    #000000
+        BOX     @label, 8, 24, 48, 8
+        TEXT    0, 0, 48, 8, $label, fixed, #FFFFFF, LEFT
+        END
+        RET
