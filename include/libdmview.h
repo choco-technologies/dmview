@@ -69,6 +69,8 @@ typedef void (*libdmview_band_fn)(void* user, const libdmview_surface_t* band, c
  *        and each band is handed to @p fn, which puts it where it belongs (turned, converted, ...).
  *        Only the size and format of @p surface are used (its pixels are not). When anything changes, @p also (may
  *        be NULL) is drawn again too - what a buffer that is behind by a frame needs.
+ *        A view with BACKDROP needs the full pixel surface. That view
+ *        uses it, then calls @p fn once with the changed region.
  * @return as libdmview_render()
  */
 dmod_libdmview_api(1.0, int, _render_banded, ( libdmview_t view, const libdmview_surface_t* surface, void* buffer,

@@ -59,6 +59,32 @@ dmod_libdmview_api_declaration(1.0, int, _render_banded, ( libdmview_t view, con
 {
     if (!is_view(view) || surface == NULL || buffer == NULL || band_rows == 0 || fn == NULL)
         return -EINVAL;
+    if (view->has_backdrop)
+    {
+        /* This path keeps a full surface. Repairing the older display buffer
+         * needs a copy of the previous damage, without repainting it. */
+        if (surface->pixels == NULL)
+            return -ENOTSUP;
+        libdmview_rect_t area;
+        int ret = libdmview_render(view, surface, &area);
+        if (ret > 0)
+        {
+            rect_t copied = { area.x, area.y, area.x + area.w, area.y + area.h };
+            if (also != NULL && also->w != 0 && also->h != 0)
+            {
+                const rect_t extra = { also->x, also->y, also->x + also->w, also->y + also->h };
+                const rect_t screen = { 0, 0, surface->width, surface->height };
+                const rect_t inside = rect_and(extra, &screen);
+                rect_add(&copied, &inside);
+            }
+            const libdmview_rect_t transfer = { (int16_t)copied.x0, (int16_t)copied.y0,
+                                               (uint16_t)(copied.x1 - copied.x0), (uint16_t)(copied.y1 - copied.y0) };
+            fn(user, surface, &transfer);
+        }
+        if (ret >= 0 && changed != NULL)
+            *changed = area;
+        return ret;
+    }
     if (also != NULL && also->w != 0 && also->h != 0 && (view->full || view->any_dirty || !rect_empty(&view->damage)))
     {
         rect_t extra = { also->x, also->y, also->x + also->w, also->y + also->h };

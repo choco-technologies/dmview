@@ -499,6 +499,48 @@ static void run(struct libdmview* v, uint32_t pc, bool box_region)
                     draw_ring(s, &f->clip, cx, cy, r, t, &paint);
                 }
                 break;
+            case DMV_OP_BACKDROP_BLUR:
+                if (v->drawing && f->alpha != 0)
+                {
+                    const int32_t x = f->ox + v16(v, insn, 0, OPOFF(BACKDROP_BLUR, 0)), y = f->oy + v16(v, insn, 1, OPOFF(BACKDROP_BLUR, 1));
+                    const int32_t w = v16(v, insn, 2, OPOFF(BACKDROP_BLUR, 2)), h = v16(v, insn, 3, OPOFF(BACKDROP_BLUR, 3));
+                    const int32_t sigma = v16(v, insn, 4, OPOFF(BACKDROP_BLUR, 4)), radius = v16(v, insn, 5, OPOFF(BACKDROP_BLUR, 5));
+                    const rect_t box = { x, y, x + w, y + h };
+                    const rect_t output = rect_and(box, &f->view_clip);
+                    if (sigma <= 0 || rect_empty(&output))
+                        break;
+
+                    const int32_t blur = sigma < 128 ? sigma : 128;
+                    const int32_t pad = 3 * blur;
+                    const rect_t expanded = { output.x0 - pad, output.y0 - pad, output.x1 + pad, output.y1 + pad };
+                    const rect_t screen = { 0, 0, v->surface_w, v->surface_h };
+                    const rect_t sample = rect_and(expanded, &screen);
+                    rect_add(&v->backdrop_bounds, &sample);
+                    if (v->probing_backdrop)
+                        break;
+                    const rect_t damaged = rect_and(sample, &v->render_clip);
+                    if (!rect_empty(&damaged))
+                    {
+                        if (damaged.x0 != sample.x0 || damaged.y0 != sample.y0 ||
+                            damaged.x1 != sample.x1 || damaged.y1 != sample.y1)
+                            v->full = true;     /* Newly visible filter: replay its whole background. */
+                        else
+                        {
+                            /* A matching solid tint can be folded into the filter's resampling. */
+                            const uint8_t* fill = v->code + next;
+                            const bool fold = s->format == DMDRVI_GFX_PIXEL_FORMAT_RGB565 &&
+                                              radius == 0 && f->alpha == 255U &&
+                                              output.x0 == f->clip.x0 && output.y0 == f->clip.y0 &&
+                                              output.x1 == f->clip.x1 && output.y1 == f->clip.y1 &&
+                                              next < v->code_size && fill[0] == DMV_OP_FILL &&
+                                              !VARBIT(fill, 0) && (fill[3] & DMV_PAINT_GRADIENT) == 0;
+                            const uint32_t tint = fold ? rd32(fill + OPOFF(FILL, 0)) : 0;
+                            if (draw_backdrop(v, &box, &output, &sample, blur, radius, f->alpha, tint) && fold)
+                                next += fill[1];
+                        }
+                    }
+                }
+                break;
             case DMV_OP_TEXT:
                 if (draw)
                 {
@@ -743,7 +785,13 @@ static int32_t find_occluder(struct libdmview* v, const rect_t* area, rect_t* vi
         f->view_clip = (rect_t){ 0, 0, v->surface_w, v->surface_h };
         f->box = ROOT;
         f->alpha = 255u;
+        v->backdrop_bounds = (rect_t){ 0, 0, 0, 0 };
+        v->probing_backdrop = v->has_backdrop;
         run(v, v->entry * DMV_CODE_WORD, false);
+        v->probing_backdrop = false;
+        /* An opaque layer could hide the source of a visible backdrop. */
+        if (!rect_empty(&v->backdrop_bounds))
+            return -1;
     }
 
     int32_t best = -1;
@@ -795,6 +843,8 @@ static void redraw_one(struct libdmview* v, int32_t target, const rect_t* area)
         f->alpha = 255u;
         v->occluder = occluder;
         v->occluder_clip = clip;
+        v->render_clip = clip;
+        v->backdrop_bounds = (rect_t){ 0, 0, 0, 0 };
         run(v, v->entry * DMV_CODE_WORD, false);
         v->occluder = -1;
         return;
@@ -918,6 +968,8 @@ void exec_draw(struct libdmview* v, rect_t* changed)
                 target = b->parent;
                 area = (target == ROOT) ? screen : v->boxes[target].bounds;
             }
+            if (v->has_backdrop)
+                target = ROOT;
             while (target != ROOT && (v->boxes[target].flags & DMV_BOX_OPAQUE) == 0)
                 target = v->boxes[target].parent;
             area = rect_and(area, &screen);
@@ -939,8 +991,18 @@ void exec_draw(struct libdmview* v, rect_t* changed)
         }
         else if (!rect_empty(&root_area))
         {
+            const rect_t affected = rect_and(root_area, &v->backdrop_bounds);
+            if (!rect_empty(&affected))
+                rect_add(&root_area, &v->backdrop_bounds);
             redraw(v, ROOT, &root_area);
-            rect_add(changed, &root_area);
+            if (v->full)
+            {
+                v->full = false;
+                redraw(v, ROOT, &screen);
+                *changed = screen;
+            }
+            else
+                rect_add(changed, &root_area);
         }
     }
     v->drawing = false;

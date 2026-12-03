@@ -52,6 +52,7 @@ dmod_add_library(${DMOD_MODULE_NAME} ${DMOD_MODULE_VERSION}
     src/exec.c
     src/input.c
     src/draw.c
+    src/backdrop.c
     src/gradient.c
     src/fontfile.c
     src/image.c

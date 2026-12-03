@@ -34,6 +34,7 @@ static inline uint8_t layout_offset(uint8_t op, unsigned i)
         case DMV_OP_CIRCLE:   { static const uint8_t o[] = { 4, 6, 8, 12 };              return o[i]; }
         case DMV_OP_RING:     { static const uint8_t o[] = { 4, 6, 8, 10, 12 };          return o[i]; }
         case DMV_OP_TEXT:     { static const uint8_t o[] = { 4, 6, 8, 10, 12, 14, 16 };  return o[i]; }
+        case DMV_OP_BACKDROP_BLUR: { static const uint8_t o[] = { 4, 6, 8, 10, 12, 14 }; return o[i]; }
         case DMV_OP_IMAGE:    { static const uint8_t o[] = { 4, 6, 8, 10, 12 };          return o[i]; }
         case DMV_OP_ICON:     { static const uint8_t o[] = { 4, 6, 8, 10, 12, 16 };      return o[i]; }
         case DMV_OP_SET:
