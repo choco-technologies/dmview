@@ -716,6 +716,29 @@ DMOD_TEST_STEP(libdmview_redraws_only_what_changed)
     DMOD_TEST_EXPECT_EQ(libdmview_set_string(g_view, "count", "x"), -EINVAL);    /* not a string */
 }
 
+DMOD_TEST_STEP(libdmview_retains_text_dependencies_outside_a_partial_redraw)
+{
+    libdmview_rect_t changed;
+    const libdmview_rect_t damage = { 0, 0, 16, 8 };
+    DMOD_TEST_EXPECT_TRUE(open_fixture(FIXTURE("partial_text.dmv")));
+    if (g_view == NULL)
+        return;
+
+    DMOD_TEST_EXPECT_EQ(libdmview_render(g_view, &g_s32, &changed), 1);
+    libdmview_invalidate_rect(g_view, &damage);
+    DMOD_TEST_EXPECT_EQ(libdmview_render(g_view, &g_s32, &changed), 1);
+    DMOD_TEST_EXPECT_TRUE(rect_is(&changed, 0, 0, 16, 8));
+
+    DMOD_TEST_EXPECT_EQ(libdmview_set_string(g_view, "label", "A"), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_render(g_view, &g_s32, &changed), 1);
+    DMOD_TEST_EXPECT_TRUE(rect_is(&changed, 8, 24, 48, 8));
+    bool has_text = false;
+    for (int y = 24; y < 32; y++)
+        for (int x = 8; x < 16; x++)
+            has_text |= px(x, y) != 0xFF000000u;
+    DMOD_TEST_EXPECT_TRUE(has_text);
+}
+
 DMOD_TEST_STEP(libdmview_runs_long_press_and_timers)
 {
     int32_t value = 0;
