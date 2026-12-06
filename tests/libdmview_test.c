@@ -1311,7 +1311,15 @@ DMOD_TEST_STEP(libdmview_rents_are_taken_by_name)
     DMOD_TEST_EXPECT_EQ(libdmview_rent_set_visible(rent, false), 0);
     DMOD_TEST_EXPECT_TRUE(event_is(child, "rent.visible", 0));
     DMOD_TEST_EXPECT_EQ(libdmview_rent_set_visible(rent, false), 0);                        /* (no change, no event) */
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_create(o.owner, &overlapping, &other), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_set_rect(rent, &rect), 0);
+    DMOD_TEST_EXPECT_TRUE(event_is(child, "rent.size", (32 << 16) | 24));
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_set_visible(rent, true), -EEXIST);
+    DMOD_TEST_EXPECT_TRUE(no_event(child));
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_set_visible(other, false), 0);
     DMOD_TEST_EXPECT_EQ(libdmview_rent_set_visible(rent, true), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_set_visible(other, true), -EEXIST);
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_release(other), 0);
     DMOD_TEST_EXPECT_TRUE(event_is(child, "rent.visible", 1));
     const libdmview_rect_t second = { 0, 40, 10, 8 };
     DMOD_TEST_EXPECT_EQ(libdmview_rent_create(o.owner, &second, &other), 0);
@@ -1518,9 +1526,6 @@ DMOD_TEST_STEP(libdmview_composes_a_rented_view)
     DMOD_TEST_EXPECT_EQ(libdmview_rent_set_visible(rent, true), 0);
     DMOD_TEST_EXPECT_TRUE(libdmview_rents_sync(rents, &vacated));
     DMOD_TEST_EXPECT_EQ(vacated.w, 0);
-    libdmview_invalidate_rect(g_view, &smaller);
-    (void)libdmview_render(g_view, &g_s32, &changed);
-    libdmview_rents_damage(rents, &changed);
     DMOD_TEST_EXPECT_EQ(libdmview_rents_render(rents, &g_s32, &changed), 1);
     DMOD_TEST_EXPECT_EQ(px(10, 10), 0xFFFF0000u);
 

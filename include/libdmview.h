@@ -266,7 +266,7 @@ dmod_libdmview_api(1.0, int, _attach, ( libdmview_t view, libdmview_display_t di
  *
  * Touches go to the rent whose rectangle they began in, with coordinates relative to it, until they are lifted; the rest are the
  * owner's. Keys go to the rent that has the focus, except the escape key of that rent (the owner's, e.g. Esc: it can always take
- * the control back). Rents do not overlap, and a rent cannot be rented further.
+ * the control back). Visible rents do not overlap, and a rent cannot be rented further.
  */
 
 /**
@@ -275,7 +275,7 @@ dmod_libdmview_api(1.0, int, _attach, ( libdmview_t view, libdmview_display_t di
  * @param claim A claim on a display, of the calling process
  * @param rent  Receives the rent
  * @return 0, -ENOENT (no such claim), -EPERM (not the process of the claim), -EINVAL (an empty rectangle, or the claim is
- *         an application's in a rent), -EEXIST (it overlaps another rent of the claim), -ENOMEM
+ *         an application's in a rent), -EEXIST (it overlaps a visible rent of the claim), -ENOMEM
  */
 dmod_libdmview_api(1.0, int, _rent_create, ( uint32_t claim, const libdmview_rect_t* rect, uint32_t* rent ));
 
@@ -292,10 +292,15 @@ dmod_libdmview_api(1.0, int, _rent_name, ( uint32_t rent, char* name, size_t siz
  */
 dmod_libdmview_api(1.0, int, _rent_bind, ( uint32_t rent, uint32_t pid ));
 
-/** @brief Move or resize the rent; the application learns the size ("rent.size"). -ENOENT, -EPERM, -EINVAL, -EEXIST. */
+/** @brief Move or resize the rent; the application learns the size ("rent.size").
+ *  -ENOENT, -EPERM, -EINVAL, -EEXIST (the new rectangle overlaps another visible rent and this rent is visible).
+ */
 dmod_libdmview_api(1.0, int, _rent_set_rect, ( uint32_t rent, const libdmview_rect_t* rect ));
 
-/** @brief Show the rent or not (an application that is not shown is not drawn, takes no input and runs no timers): "rent.visible". -ENOENT, -EPERM. */
+/** @brief Show or hide the rent ("rent.visible"). A hidden view draws nothing, takes no input and runs no view timers.
+ *  Hiding leaves the claim and process in place. Showing fails with -EEXIST if a visible rent overlaps this one.
+ *  Also returns -ENOENT or -EPERM.
+ */
 dmod_libdmview_api(1.0, int, _rent_set_visible, ( uint32_t rent, bool visible ));
 
 /** @brief Set an optional view to compose in the rent until the child can draw. Call before starting the child.

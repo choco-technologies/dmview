@@ -929,12 +929,12 @@ static int owned_rent(uint32_t id, rent_t** out)
     return 0;
 }
 
-/* Does `rect` overlap another rent of the owner of `except`'s (or of `owner`, when `except` is NULL)? Under g_lock */
+/* Only visible rents occupy space on the display. Called under g_lock. */
 static bool rect_taken(const claim_t* owner, const rent_t* except, const libdmview_rect_t* rect)
 {
     for (const rent_t* o = owner->rents; o != NULL; o = o->next)
     {
-        if (o != except && rects_overlap(&o->rect, rect))
+        if (o != except && o->visible && rects_overlap(&o->rect, rect))
             return true;
     }
     return false;
@@ -1033,7 +1033,7 @@ dmod_libdmview_api_declaration(1.0, int, _rent_set_rect, ( uint32_t rent, const 
     dmosi_mutex_lock(g_lock);
     rent_t* r = NULL;
     int ret = owned_rent(rent, &r);
-    if (ret == 0 && rect_taken(r->owner, r, rect))
+    if (ret == 0 && r->visible && rect_taken(r->owner, r, rect))
         ret = -EEXIST;
     if (ret == 0)
     {
@@ -1054,6 +1054,8 @@ dmod_libdmview_api_declaration(1.0, int, _rent_set_visible, ( uint32_t rent, boo
     dmosi_mutex_lock(g_lock);
     rent_t* r = NULL;
     int ret = owned_rent(rent, &r);
+    if (ret == 0 && visible && !r->visible && rect_taken(r->owner, r, &r->rect))
+        ret = -EEXIST;
     if (ret == 0 && r->visible != visible)
     {
         r->visible = visible;
