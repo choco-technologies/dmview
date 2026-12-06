@@ -18,11 +18,16 @@ typedef struct
     uint32_t            id;             /* The rent */
     uint32_t            claim;          /* The application's claim, 0: nobody */
     char                path[LIBDMVIEW_PATH_MAX];
+    libdmview_t         startup;        /* Temporary view, with no child claim */
+    bool                startup_checked;
     libdmview_t         view;           /* NULL: nobody, or not loadable (not tried again until the claim or the view changes) */
     libdmview_rect_t    rect;
     bool                visible;
     bool                focus;
     uint16_t            escape;
+    bool                prepared;       /* The owner was prepared for the first frame */
+    bool                drawn;          /* The first frame is part of the composed framebuffer */
+    bool                presented;      /* The display accepted it */
     bool                touching;       /* Got contacts last time: it is told when they are gone */
 } entry_t;
 
@@ -63,6 +68,7 @@ dmod_libdmview_api_declaration(1.0, libdmview_rents_t, _rents_create, ( libdmvie
 static void entry_close(entry_t* e)
 {
     libdmview_close(e->view);
+    libdmview_close(e->startup);
     memset(e, 0, sizeof(*e));
 }
 
@@ -97,6 +103,13 @@ static void rect_union_add(libdmview_rect_t* to, const libdmview_rect_t* r)
 static bool shown(const entry_t* e)
 {
     return e->view != NULL && e->visible && e->rect.w != 0 && e->rect.h != 0;
+}
+
+static libdmview_t render_view(const entry_t* e)
+{
+    if (!e->visible || e->rect.w == 0 || e->rect.h == 0)
+        return NULL;
+    return e->view != NULL ? e->view : e->startup;
 }
 
 dmod_libdmview_api_declaration(1.0, bool, _rents_sync, ( libdmview_rents_t rents, libdmview_rect_t* vacated ))
@@ -144,27 +157,36 @@ dmod_libdmview_api_declaration(1.0, bool, _rents_sync, ( libdmview_rents_t rents
         n->escape = info->escape;
         strcpy(n->path, info->path);
 
-        /* The same rent, the same application, the same view: its view is kept */
         entry_t* old = NULL;
         for (uint32_t k = 0; k < rents->count; k++)
         {
-            if (rents->entries[k].id == info->id && rents->entries[k].claim == info->claim &&
-                strcmp(rents->entries[k].path, info->path) == 0)
+            if (rents->entries[k].id == info->id)
             {
                 old = &rents->entries[k];
                 break;
             }
         }
+        const bool same_child = old != NULL && old->claim == info->claim && strcmp(old->path, info->path) == 0;
+        const bool was_drawable = old != NULL && render_view(old) != NULL;
         if (old != NULL)
+        {
+            n->startup = old->startup;
+            n->startup_checked = old->startup_checked;
+            old->startup = NULL;
+        }
+
+        if (same_child)
         {
             n->view = old->view;
             n->touching = old->touching;
+            n->prepared = old->prepared;
+            n->drawn = old->drawn && old->visible == n->visible;
+            n->presented = old->presented;
             old->view = NULL;
             /* Where it was and is not: the owner's again (a resize that grows draws the new part itself) */
-            bool was = old->visible && old->rect.w != 0 && n->view != NULL;
             bool moved = old->rect.x != n->rect.x || old->rect.y != n->rect.y;
             bool smaller = old->rect.w > n->rect.w || old->rect.h > n->rect.h;
-            if (was && (!n->visible || moved || smaller))
+            if (was_drawable && (!n->visible || moved || smaller))
                 rect_union_add(&gone, &old->rect);
             if (old->visible != n->visible || moved || old->rect.w != n->rect.w || old->rect.h != n->rect.h ||
                 old->focus != n->focus || old->escape != n->escape)
@@ -185,6 +207,20 @@ dmod_libdmview_api_declaration(1.0, bool, _rents_sync, ( libdmview_rents_t rents
                 }
                 else
                     DMOD_LOG_ERROR("dmview: cannot show %s in a rent (%d)\n", n->path, status);
+            }
+        }
+
+        if (!same_child && was_drawable)
+            rect_union_add(&gone, &old->rect);
+        if (n->view == NULL && !n->startup_checked && n->visible)
+        {
+            char path[LIBDMVIEW_PATH_MAX];
+            if (claims_rent_startup_view(n->id, path))
+            {
+                n->startup_checked = true;
+                n->startup = libdmview_open(path, NULL);
+                if (n->startup != NULL)
+                    DMOD_LOG_INFO("dmview: %s is the startup view of rent %u\n", path, (unsigned)n->id);
             }
         }
     }
@@ -211,7 +247,7 @@ dmod_libdmview_api_declaration(1.0, bool, _rents_sync, ( libdmview_rents_t rents
     for (uint32_t k = 0; k < rents->count; k++)
     {
         entry_t* old = &rents->entries[k];
-        if (old->view != NULL)
+        if (old->view != NULL || old->startup != NULL)
         {
             if (old->visible && old->rect.w != 0)
                 rect_union_add(&gone, &old->rect);
@@ -239,9 +275,10 @@ dmod_libdmview_api_declaration(1.0, uint32_t, _rents_update, ( libdmview_rents_t
     uint32_t deadline = LIBDMVIEW_NO_DEADLINE;
     for (uint32_t i = 0; rents != NULL && i < rents->count; i++)
     {
-        if (!shown(&rents->entries[i]))
+        libdmview_t view = render_view(&rents->entries[i]);
+        if (view == NULL)
             continue;
-        uint32_t d = libdmview_update(rents->entries[i].view, now_ms);
+        uint32_t d = libdmview_update(view, now_ms);
         if (d < deadline)
             deadline = d;
     }
@@ -270,6 +307,41 @@ static bool sub_surface(const libdmview_surface_t* surface, const libdmview_rect
     return true;
 }
 
+dmod_libdmview_api_declaration(1.0, void, _rents_prepare, ( libdmview_rents_t rents, libdmview_t owner, const libdmview_surface_t* surface ))
+{
+    if (rents == NULL || owner == NULL || surface == NULL || surface->pixels == NULL)
+        return;
+
+    bool changed = false;
+    for (uint32_t i = 0; i < rents->count; i++)
+    {
+        entry_t* e = &rents->entries[i];
+        libdmview_surface_t part;
+        int32_t x, y;
+        if (e->prepared || !shown(e) || !sub_surface(surface, &e->rect, &part, &x, &y))
+            continue;
+        e->prepared = true;
+        libdmview_close(e->startup);
+        e->startup = NULL;
+        if (claims_rent_prepare(e->id, e->claim))
+            changed = true;
+    }
+    if (changed)
+        claims_apply(owner);
+}
+
+dmod_libdmview_api_declaration(1.0, void, _rents_presented, ( libdmview_rents_t rents ))
+{
+    for (uint32_t i = 0; rents != NULL && i < rents->count; i++)
+    {
+        entry_t* e = &rents->entries[i];
+        if (!e->drawn || e->presented || !shown(e))
+            continue;
+        e->presented = true;
+        claims_rent_presented(e->id, e->claim);
+    }
+}
+
 dmod_libdmview_api_declaration(1.0, void, _rents_damage, ( libdmview_rents_t rents, const libdmview_rect_t* area ))
 {
     if (rents == NULL || area == NULL || area->w == 0 || area->h == 0)
@@ -277,7 +349,8 @@ dmod_libdmview_api_declaration(1.0, void, _rents_damage, ( libdmview_rents_t ren
     for (uint32_t i = 0; i < rents->count; i++)
     {
         entry_t* e = &rents->entries[i];
-        if (!shown(e))
+        libdmview_t view = render_view(e);
+        if (view == NULL)
             continue;
         int32_t x0 = (area->x > e->rect.x) ? area->x : e->rect.x;
         int32_t y0 = (area->y > e->rect.y) ? area->y : e->rect.y;
@@ -286,7 +359,7 @@ dmod_libdmview_api_declaration(1.0, void, _rents_damage, ( libdmview_rents_t ren
         if (x1 <= x0 || y1 <= y0)
             continue;
         libdmview_rect_t local = { (int16_t)(x0 - e->rect.x), (int16_t)(y0 - e->rect.y), (uint16_t)(x1 - x0), (uint16_t)(y1 - y0) };
-        libdmview_invalidate_rect(e->view, &local);
+        libdmview_invalidate_rect(view, &local);
     }
 }
 
@@ -303,12 +376,15 @@ dmod_libdmview_api_declaration(1.0, int, _rents_render, ( libdmview_rents_t rent
         entry_t* e = &rents->entries[i];
         libdmview_surface_t part;
         int32_t x0, y0;
-        if (!shown(e) || !sub_surface(surface, &e->rect, &part, &x0, &y0))
+        libdmview_t view = render_view(e);
+        if (view == NULL || !sub_surface(surface, &e->rect, &part, &x0, &y0))
             continue;
         libdmview_rect_t drawn;
-        int ret = libdmview_render(e->view, &part, &drawn);
+        int ret = libdmview_render(view, &part, &drawn);
         if (ret > 0)
         {
+            if (e->view != NULL)
+                e->drawn = true;
             drawn.x = (int16_t)(drawn.x + x0);
             drawn.y = (int16_t)(drawn.y + y0);
             rect_union_add(&all, &drawn);

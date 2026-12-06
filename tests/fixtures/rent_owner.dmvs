@@ -3,6 +3,7 @@
 .entry  draw
 
 .var    $clicks, int, 0
+.prop   $startup, int, 1, "startup"
 
 draw:
         BOX     @all, 0, 0, $view.w, $view.h, OPAQUE

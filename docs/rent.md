@@ -48,6 +48,13 @@ owner (phoneui)                              application                        
    rents the strip below it to the on-screen keyboard. The characters come as the keys do, to the rent that has the focus: the application
    does not know where they were typed.
 
+7. **Startup view.** The owner can provide a small `splash.dmv` with `libdmview_rent_set_startup_view()` before
+   starting the child. It is composed in the same rectangle and may use `$view.w` and `$view.h`. Input stays with
+   the owner while the startup view is shown. The owner can also name an integer property with
+   `libdmview_rent_set_startup_property()` for a fallback drawn in its own view. The compositor clears the
+   property before it draws the child's first frame. The owner gets `rent.presented` after the display accepts
+   that frame. The event carries the rent ID.
+
 Turning a view (a portrait view on a landscape display) works for the whole frame as before: the rectangles are in the owner's view, and
 the service turns the touches back before it routes them.
 
@@ -60,9 +67,12 @@ libdmview_rents_sync(rents, &vacated);                 // rents that came, chang
 if (vacated.w) libdmview_invalidate_rect(owner, &vacated);
 ...                                                    // touches: libdmview_rents_input(), the rest is the owner's; keys: libdmview_rents_key()
 deadline = min(libdmview_update(owner, now), libdmview_rents_update(rents, now));
+libdmview_rents_prepare(rents, owner, surface);       // clear the owner fallback in the first child frame
 libdmview_render(owner, surface, &changed);
 libdmview_rents_damage(rents, &changed);               // what the owner drew over a rent is the rent's again
 libdmview_rents_render(rents, surface, &rented);       // the union of the two is what changed
+// After the display accepts the composed frame:
+libdmview_rents_presented(rents);
 ```
 
 A rectangle that is partly off the surface is clipped, and the application sees what is left. A rent whose application's view cannot be

@@ -1391,6 +1391,50 @@ DMOD_TEST_STEP(libdmview_rents_belong_to_the_claim_on_top)
     libdmview_display_unregister(o.display);
 }
 
+DMOD_TEST_STEP(libdmview_replaces_a_startup_view_with_the_first_presented_child_frame)
+{
+    owner_t o;
+    uint32_t rent = 0, child = 0;
+    int32_t startup = -1;
+    char name[48];
+    libdmview_rect_t changed, vacated;
+    const libdmview_rect_t rect = { 8, 8, 32, 24 };
+
+    DMOD_TEST_EXPECT_TRUE(owner_start(&o, "startup"));
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_create(o.owner, &rect, &rent), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_name(rent, name, sizeof(name)), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_set_startup_view(rent, FIXTURE("rent_child.dmv")), 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_rent_set_startup_property(rent, "startup"), 0);
+
+    libdmview_rents_t rents = libdmview_rents_create(o.display);
+    DMOD_TEST_EXPECT_NOT_NULL(rents);
+    DMOD_TEST_EXPECT_TRUE(libdmview_rents_sync(rents, &vacated));
+    libdmview_rents_prepare(rents, g_view, &g_s32);
+    DMOD_TEST_EXPECT_EQ(libdmview_rents_render(rents, &g_s32, &changed), 1);
+    DMOD_TEST_EXPECT_EQ(px(20, 20), 0xFFFF0000u);
+    libdmview_rents_presented(rents);
+    DMOD_TEST_EXPECT_TRUE(no_event(o.owner));
+    DMOD_TEST_EXPECT_EQ(libdmview_prop_get_int(o.owner, "startup", &startup), 0);
+    DMOD_TEST_EXPECT_EQ(startup, 1);
+
+    DMOD_TEST_EXPECT_EQ(libdmview_claim(name, FIXTURE("rent_owner.dmv"), &child), 0);
+    DMOD_TEST_EXPECT_TRUE(event_is(o.owner, "rent.open", (int32_t)rent));
+    DMOD_TEST_EXPECT_TRUE(libdmview_rents_sync(rents, &vacated));
+    DMOD_TEST_EXPECT_TRUE(rect_is(&vacated, 8, 8, 32, 24));
+    libdmview_rents_prepare(rents, g_view, &g_s32);
+    DMOD_TEST_EXPECT_EQ(libdmview_prop_get_int(o.owner, "startup", &startup), 0);
+    DMOD_TEST_EXPECT_EQ(startup, 0);
+    DMOD_TEST_EXPECT_EQ(libdmview_rents_render(rents, &g_s32, &changed), 1);
+    DMOD_TEST_EXPECT_EQ(px(20, 20), 0xFF0000FFu);
+    DMOD_TEST_EXPECT_TRUE(no_event(o.owner));
+    libdmview_rents_presented(rents);
+    DMOD_TEST_EXPECT_TRUE(event_is(o.owner, "rent.presented", (int32_t)rent));
+    libdmview_rents_presented(rents);
+    DMOD_TEST_EXPECT_TRUE(no_event(o.owner));
+    libdmview_rents_destroy(rents);
+    libdmview_display_unregister(o.display);
+}
+
 /* The service draws a rented view into its rectangle, as a surface of its size, over the owner's view */
 DMOD_TEST_STEP(libdmview_composes_a_rented_view)
 {

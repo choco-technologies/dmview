@@ -107,7 +107,7 @@ static char* concat(const char* a, const char* b, const char* c)
  * and the drawing buffer changes: the surface follows it. A driver without
  * it gets the drawing flushed, as before.
  */
-static void present(service_t* s, const dmdrvi_gfx_rect_t* area)
+static bool present(service_t* s, const dmdrvi_gfx_rect_t* area)
 {
     if (s->present)
     {
@@ -122,16 +122,16 @@ static void present(service_t* s, const dmdrvi_gfx_rect_t* area)
                 if (s->turned == NULL)
                     s->surface.pixels = pixels;
             }
-            return;
+            return true;
         }
         if (ret != -ENOTTY)
         {
             DMOD_LOG_WARN("dmview: presenting on %s failed (%d)\n", s->name, ret);
-            return;
+            return false;
         }
         s->present = false;
     }
-    (void)dmvfs_fflush(s->gfx);         /* The driver makes the drawing visible (data cache) */
+    return dmvfs_fflush(s->gfx) == 0;         /* The driver makes the drawing visible (data cache) */
 }
 
 static bool open_display(service_t* s, const char* path)
@@ -329,7 +329,7 @@ static libdmview_rect_t rect_union(const libdmview_rect_t* a, const libdmview_re
  * and the buffers are swapped: the driver has nothing to copy (PRESENT copies
  * what changed into the other buffer). Back to PRESENT if the driver cannot.
  */
-static void swap_turned(service_t* s, const libdmview_rect_t* changed)
+static bool swap_turned(service_t* s, const libdmview_rect_t* changed)
 {
     libdmview_rect_t both = rect_union(changed, &s->last);
     dmdrvi_gfx_rect_t area = copy_turned(s, &both);
@@ -339,10 +339,10 @@ static void swap_turned(service_t* s, const libdmview_rect_t* changed)
     {
         s->screen.pixels = pixels;
         s->last = *changed;
-        return;
+        return true;
     }
     s->swap = false;
-    present(s, &area);
+    return present(s, &area);
 }
 
 /* A band of a banded render, turned onto the screen's drawing buffer */
@@ -758,6 +758,7 @@ static void run(service_t* s)
         /* The owner's view, then the rented ones over it (what the owner drew over a rent is the rent's again) */
         libdmview_rect_t changed = { 0, 0, 0, 0 };
         bool drawn;
+        libdmview_rents_prepare(s->rents, s->view, &s->surface);
         const bool banded = s->banded && s->view != NULL;
         if (banded)
             drawn = libdmview_render_banded(s->view, &s->surface, s->band, BAND_ROWS, turn_band, s, &s->last, &changed) > 0;
@@ -789,12 +790,18 @@ static void run(service_t* s)
             }
             if (s->turned != NULL && s->swap)
             {
-                swap_turned(s, &changed);
+                if (swap_turned(s, &changed))
+                    libdmview_rents_presented(s->rents);
+                else if (s->view != NULL)
+                    libdmview_invalidate(s->view);
                 continue;
             }
             if (s->turned != NULL)
                 area = copy_turned(s, &changed);
-            present(s, &area);
+            if (present(s, &area))
+                libdmview_rents_presented(s->rents);
+            else if (s->view != NULL)
+                libdmview_invalidate(s->view);
         }
     }
 }
