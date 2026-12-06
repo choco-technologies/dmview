@@ -182,6 +182,8 @@ dmod_libdmview_api_declaration(1.0, bool, _rents_sync, ( libdmview_rents_t rents
             n->prepared = old->prepared;
             n->drawn = old->drawn && old->visible == n->visible;
             n->presented = old->presented;
+            if (!old->visible && n->visible && n->view != NULL)
+                libdmview_invalidate(n->view);
             old->view = NULL;
             /* Where it was and is not: the owner's again (a resize that grows draws the new part itself) */
             bool moved = old->rect.x != n->rect.x || old->rect.y != n->rect.y;
