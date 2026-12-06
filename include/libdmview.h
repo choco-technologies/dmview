@@ -298,6 +298,16 @@ dmod_libdmview_api(1.0, int, _rent_set_rect, ( uint32_t rent, const libdmview_re
 /** @brief Show the rent or not (an application that is not shown is not drawn, takes no input and runs no timers): "rent.visible". -ENOENT, -EPERM. */
 dmod_libdmview_api(1.0, int, _rent_set_visible, ( uint32_t rent, bool visible ));
 
+/** @brief Set an optional view to compose in the rent until the child can draw. Call before starting the child.
+ *  The startup view is sized to the rent and has no input or claim. An unreadable view leaves the owner's content visible.
+ */
+dmod_libdmview_api(1.0, int, _rent_set_startup_view, ( uint32_t rent, const char* path ));
+
+/** @brief Clear an integer property of the owner when this rent is ready to draw its first visible frame.
+ *  The owner can use the property to draw a temporary startup view in the rent's area. Call before starting the child.
+ */
+dmod_libdmview_api(1.0, int, _rent_set_startup_property, ( uint32_t rent, const char* property ));
+
 /**
  * @brief The application in a rent tells its owner that it wants text (a text field is in use) or no longer does.
  *
@@ -372,6 +382,12 @@ dmod_libdmview_api(1.0, void, _rents_destroy, ( libdmview_rents_t rents ));
  * @return true when something changed
  */
 dmod_libdmview_api(1.0, bool, _rents_sync, ( libdmview_rents_t rents, libdmview_rect_t* vacated ));
+
+/** @brief Apply the first-frame handoff before rendering the owner view. */
+dmod_libdmview_api(1.0, void, _rents_prepare, ( libdmview_rents_t rents, libdmview_t owner, const libdmview_surface_t* surface ));
+
+/** @brief Call after a composed frame was accepted by the display. Emits rent.presented once per child. */
+dmod_libdmview_api(1.0, void, _rents_presented, ( libdmview_rents_t rents ));
 
 /** @brief Run what is due in the shown rents (.timer, LONG); returns the ms until the next deadline, LIBDMVIEW_NO_DEADLINE when none. */
 dmod_libdmview_api(1.0, uint32_t, _rents_update, ( libdmview_rents_t rents, uint32_t now_ms ));

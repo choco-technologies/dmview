@@ -354,6 +354,9 @@ void        claims_deinit(void);
 void        claims_publish(struct libdmview* v, uint32_t index);
 void        claims_emit(struct libdmview* v, const char* name, int32_t value);
 void        claims_apply(struct libdmview* v);
+bool        claims_rent_startup_view(uint32_t rent, char* path);
+bool        claims_rent_prepare(uint32_t rent, uint32_t claim);
+void        claims_rent_presented(uint32_t rent, uint32_t claim);
 
 /* fontfile.c */
 int             fonts_init(void);

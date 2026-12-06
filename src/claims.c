@@ -68,6 +68,9 @@ typedef struct rent
     claim_t*                    owner;
     claim_t*                    child;          /* The application's claim, NULL: nobody */
     libdmview_rect_t            rect;
+    char*                       startup_path;   /* Optional view rendered before the child */
+    prop_t*                     startup;        /* Optional owner property cleared by the compositor */
+    bool                        presented;      /* A frame of the current child reached the display */
     bool                        visible;
     bool                        focus;
     uint16_t                    escape;
@@ -180,6 +183,7 @@ static void destroy_rents(claim_t* owner)
         owner->rents = r->next;
         if (r->child != NULL)
             claim_release(r->child);
+        Dmod_Free(r->startup_path);
         Dmod_Free(r);
     }
 }
@@ -575,6 +579,7 @@ dmod_libdmview_api_declaration(1.0, int, _claim, ( const char* display, const ch
                 c->id = g_next_claim++;
                 c->rent = r->id;
                 r->child = c;
+                r->presented = false;
                 r->display->rent_generation++;
                 queue_event(r->owner, "rent.open", (int32_t)r->id);
                 *claim = c->id;
@@ -1059,6 +1064,90 @@ dmod_libdmview_api_declaration(1.0, int, _rent_set_visible, ( uint32_t rent, boo
     return ret;
 }
 
+dmod_libdmview_api_declaration(1.0, int, _rent_set_startup_view, ( uint32_t rent, const char* path ))
+{
+    if (g_lock == NULL || path == NULL || path[0] == '\0' || strlen(path) >= LIBDMVIEW_PATH_MAX)
+        return -EINVAL;
+
+    dmosi_mutex_lock(g_lock);
+    rent_t* r = NULL;
+    int ret = owned_rent(rent, &r);
+    if (ret == 0)
+    {
+        if (r->startup_path != NULL || r->child != NULL)
+            ret = -EBUSY;
+        else
+        {
+            r->startup_path = Dmod_StrDup(path);
+            if (r->startup_path == NULL)
+                ret = -ENOMEM;
+            else
+                r->display->rent_generation++;
+        }
+    }
+    dmosi_mutex_unlock(g_lock);
+    return ret;
+}
+
+bool claims_rent_startup_view(uint32_t rent, char* path)
+{
+    dmosi_mutex_lock(g_lock);
+    rent_t* r = find_rent(rent);
+    const bool found = r != NULL && r->startup_path != NULL;
+    if (found)
+        strcpy(path, r->startup_path);
+    dmosi_mutex_unlock(g_lock);
+    return found;
+}
+
+dmod_libdmview_api_declaration(1.0, int, _rent_set_startup_property, ( uint32_t rent, const char* property ))
+{
+    if (g_lock == NULL || property == NULL)
+        return -EINVAL;
+    dmosi_mutex_lock(g_lock);
+    rent_t* r = NULL;
+    int ret = owned_rent(rent, &r);
+    if (ret == 0)
+    {
+        prop_t* p = find_prop(r->owner, property);
+        if (p == NULL || p->type != DMV_VAR_INT)
+            ret = -EINVAL;
+        else
+            r->startup = p;
+    }
+    dmosi_mutex_unlock(g_lock);
+    return ret;
+}
+
+/* Called by the compositor with a snapshot of the child. Ignore anything that changed since it was taken. */
+bool claims_rent_prepare(uint32_t rent, uint32_t claim)
+{
+    dmosi_mutex_lock(g_lock);
+    rent_t* r = find_rent(rent);
+    bool clear = r != NULL && r->visible && r->child != NULL && r->child->id == claim && r->startup != NULL;
+    if (clear)
+    {
+        r->startup->ival = 0;
+        r->startup->pending = true;
+        r->owner->pending = true;
+        r->startup = NULL;
+    }
+    dmosi_mutex_unlock(g_lock);
+    return clear;
+}
+
+void claims_rent_presented(uint32_t rent, uint32_t claim)
+{
+    dmosi_mutex_lock(g_lock);
+    rent_t* r = find_rent(rent);
+    if (r != NULL && r->child != NULL && r->child->id == claim && !r->presented)
+    {
+        r->presented = true;
+        queue_event(r->owner, "rent.presented", (int32_t)rent);
+    }
+    dmosi_mutex_unlock(g_lock);
+}
+
 dmod_libdmview_api_declaration(1.0, int, _rent_set_focus, ( uint32_t rent, bool focus ))
 {
     if (g_lock == NULL)
@@ -1138,6 +1227,7 @@ dmod_libdmview_api_declaration(1.0, int, _rent_release, ( uint32_t rent ))
         r->display->rent_generation++;
         if (r->child != NULL)
             claim_release(r->child);        /* The application: -ENOENT from now on */
+        Dmod_Free(r->startup_path);
         Dmod_Free(r);
     }
     dmosi_mutex_unlock(g_lock);
